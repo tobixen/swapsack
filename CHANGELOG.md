@@ -28,8 +28,8 @@ automatically from git tags (PEP 440 / SemVer).
   CACAO Pool instead, which spreads the CACAO across every pool; a withdraw is
   locked for about 21 days after your last deposit, which the CLI checks before
   sending anything. `balance` shows the CACAO Pool share under CACAO. A CACAO
-  Pool deposit has been done with real funds; the withdraw and `--protocol-only`
-  have not yet, so start small. `rune-pool-add` and `rune-pool-withdraw` do the
+  Pool deposit and a partial withdraw have been done with real funds;
+  `--protocol-only` has not yet, so start small. `rune-pool-add` and `rune-pool-withdraw` do the
   same with THORChain's RUNEPool (locked for about 30 days); not yet tried with
   real funds.
 
