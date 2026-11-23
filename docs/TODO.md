@@ -32,38 +32,18 @@ globally paused (`PAUSELP=1`, and `PAUSELPDEPOSIT-ETH-USDC-…=1`, checked
 2026-08-16), so its `ETH.USDC` pool is not an option and no THORChain/RUNE work
 is on this path. Maya is open: `PAUSELP`/`PAUSELPETH`/`PAUSELPARB` are all `0`,
 both pools are `Available`, and Maya publishes a router for both `ETH`
-(`0xe3985E6b…`) and `ARB` (`0x700E97ef…`). **`ETH.USDC` is delivered and proven
-on mainnet** (`docs/live-session-2026-08-16.md`); `ARB.USDC` is implemented but
-has never broadcast on Arbitrum, which is item 1.
+(`0xe3985E6b…`) and `ARB` (`0x700E97ef…`). **Both are delivered and proven
+on mainnet**: `ETH.USDC` in `docs/live-session-2026-08-16.md`, `ARB.USDC` by
+symmetric and single-sided positions (checked on chain 2026-11-23).
 
-1. **Prove Arbitrum on mainnet before the first `ARB.USDC` add.**
-   **`ETH.USDC` is done** — a real symmetric position was
-   added on 2026-08-16, which also made the CACAO `MsgDeposit` and the two-leg
-   orchestration mainnet-proven. Evidence:
-   `docs/live-session-2026-08-16.md`. What remains for `ARB.USDC` is the one
-   surface that is still untouched:
-
-   - **Arbitrum.** The adapter is a `chains/bsc.py`-shaped subclass and its
-     read paths are covered by live tests (balance decoding, and the chain id
-     asked of the node rather than trusted), but **no ARB transaction has ever
-     been signed and broadcast**. Do a minimal `send --asset ETH-ARB` first —
-     and note the wallet holds **0 ETH on Arbitrum**, so it needs gas there
-     before it can send anything at all. A `swap --from CACAO --to ETH-ARB`
-     both funds that gas and rehearses `MsgDeposit`, and its floor is only
-     ~4.31 CACAO because Maya's ARB outbound fee is 12× cheaper than ETH's.
-
-   Do **not** substitute `send --asset CACAO` for a `MsgDeposit` rehearsal: it
-   builds a `MsgSend`, a different protobuf message that shares none of
-   `_prepare_deposit` with the LP leg. An earlier version of this item got that
-   wrong; see the live-session note.
-
-   Sourcing CACAO needs no new code — `swap --to CACAO --dest maya1…` works
-   today, and at the 2026-08-16 ratio both USDC pools price CACAO at ~$0.113
-   (~8.85 CACAO per USDC), so the pair leg is roughly dollar-for-dollar with the
-   asset leg.
+1. ~~**Prove Arbitrum on mainnet before the first `ARB.USDC` add.**~~ Done:
+   checked on chain 2026-11-23, the wallet has broadcast on Arbitrum and holds a
+   symmetric `ARB.ETH` position plus a single-sided and a symmetric `ARB.USDC`
+   one, none pending. The CACAO `MsgDeposit` was already proven by `ETH.USDC`.
+   A plain `send --asset ETH-ARB` has still not gone out.
 
 2. **Size the `ARB.USDC` position against its depth, not your intent.**
-   Maya's `ARB.USDC` pool is ~8.9k USDC / ~78.7k CACAO (2026-08-16), against
+   Maya's `ARB.USDC` pool is ~15.9k USDC / ~184k CACAO (2026-11-23; ~8.9k / ~78.7k on 2026-08-16), against
    ~232k USDC / ~2.05M CACAO for `ETH.USDC`. A position large enough to matter
    makes you a dominant share of a pool that thin — that is where the
    impermanent loss lands, and what makes exiting expensive. Symmetric entry
@@ -329,8 +309,8 @@ labels, not lookups.
   **`tests/test_arb.py` never exercises a token *swap*** (`build_and_verify`
   with a `-`-qualified `from_asset`), which is the only EVM path where the
   tracked-token decimals rescale the amount. `tests/test_avax.py` gained
-  exactly that test — copy it across; ARB's spend paths are mainnet-unproven
-  too, so the gate is all the evidence there is.
+  exactly that test — copy it across; no ARB swap has broadcast on mainnet
+  either (only LP deposits have), so the gate is all the evidence there is.
 
   Two things worth knowing before the next EVM adapter, both learned here:
   - **The per-chain surface is three adapter fields plus one shared constant,
@@ -648,25 +628,31 @@ and released.
   can go; the limitation itself is THORChain's and is not ours to close. Recorded
   here so it is not rediscovered as a bug. If THORChain ever adds tag support the
   memo format will change, and that is the trigger to revisit.
-- **Broadcast is still unproven on mainnet for DASH, ZEC, ARB, AVAX and
-  RUNE.** Two
+- **Broadcast is still partly unproven on mainnet for DASH, ZEC, ARB, AVAX
+  and RUNE.** Two
   run-throughs have spent real funds: `docs/live-session-2026-07-24.md` proved
   the BTC send + BTC/ETH/ERC-20 swap paths (THORChain, Maya and CoW), and
   `docs/live-session-2026-08-16.md` proved a **TRX** swap-from, the Cosmos
-  `MsgDeposit` on Maya (CACAO), and the two-leg symmetric add. What is left:
+  `MsgDeposit` on Maya (CACAO), and the two-leg symmetric add. Positions
+  checked on chain 2026-11-23 also prove a single-sided DASH add, ARB adds
+  (symmetric ETH-ARB, single-sided and symmetric USDC-ARB) and RUNE-only adds
+  on THORChain. What is left:
   - **DASH and ZEC** — opt-in broadcast loops gated on a funded
     `SWAPSACK_DASH_MNEMONIC` / `SWAPSACK_ZEC_MNEMONIC` (seeds in
     `docs/testnet.md`). Otherwise feature-complete (hold/balance/send/sweep/
-    swap-from/LP); proving the broadcasts is all that remains. See
+    swap-from/LP); proving the remaining broadcasts is all that is left. DASH: a single-sided
+    LP add is proven (checked 2026-11-23); send/sweep, swap-from and the
+    withdraw are not. See
     `docs/dash.md`, `docs/zcash.md`. ZEC on **THORChain** (pool since 3.21)
     has had its ZIP-320 `tex1…` vault paid as P2PKH: a single-sided
     `add-liquidity --asset ZEC` was proven on mainnet on both THORChain and
     Maya on 2026-10-25. Still open for ZEC: the withdraw trigger, send/sweep
     and swap-from.
-  - **ARB** — nothing has been broadcast on Arbitrum at all (*Next up* item 1).
+  - **ARB** — LP adds are proven (*Next up* item 1); a plain send/sweep,
+    swap-from and the LP withdraw have not gone out.
   - **CACAO-only LP and the CACAO Pool** — `add-liquidity --protocol-only`
-    reuses the proven `MsgDeposit` signer, but its memo (`+:POOL` with no
-    pair) has never gone out. The CACAO Pool is proven both ways:
+    reuses the proven `MsgDeposit` signer, and its memo (`+:POOL` with no
+    pair) has gone out on THORChain with RUNE, but never on Maya with CACAO. The CACAO Pool is proven both ways:
     `cacao-pool-add` (`pool+`) on 2026-10-22 and a partial
     `cacao-pool-withdraw` (the zero-coin `pool-:<bps>`) on 2026-11-20, whose
     payout, units burnt and balance change (payout minus the 0.2 CACAO fee)
@@ -683,13 +669,13 @@ and released.
     AVAX, so it needs gas there first. `swap --to AVAX` funds that in one
     step: THORChain's AVAX outbound fee was ~0.034 AVAX (~€0.21) on
     2026-09-02, about the same as its ETH fee. That is **not** comparable to
-    the ~12×-cheaper ARB figure quoted under *Next up* item 1 — THORChain has
+    the ~12×-cheaper ARB figure (~4.31 CACAO floor for a CACAO->ETH-ARB swap) — THORChain has
     no ARB pools at all, so that one is Maya's fee schedule, not this one.
     Across protocols ARB is still the cheaper rehearsal; within THORChain,
     AVAX and ETH cost the same.
-  - **RUNE** — no THORChain native tx; its LP is paused and no RUNE swap has
-    been made. CACAO's proof does **not** transfer: same code, different chain,
-    chain-id and fee.
+  - **RUNE** — the `MsgDeposit` is proven on THORChain by RUNE-only
+    (`--protocol-only`) adds to three pools (checked 2026-11-23). No RUNE
+    swap, symmetric RUNE add, RUNEPool deposit or `MsgSend` has gone out.
   - **`MsgSend` (CACAO/RUNE `send`)** — only `MsgDeposit` has broadcast. These
     are different protobuf messages; one proves nothing about the other.
   - **swap-`--from` CACAO** — both live attempts aborted at the quote, so
