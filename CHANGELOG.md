@@ -29,7 +29,7 @@ automatically from git tags (PEP 440 / SemVer).
   locked for about 21 days after your last deposit, which the CLI checks before
   sending anything. `balance` shows the CACAO Pool share under CACAO. A CACAO
   Pool deposit and a partial withdraw have been done with real funds;
-  `--protocol-only` has been done with RUNE on THORChain but not yet with CACAO, so start small. `rune-pool-add` and `rune-pool-withdraw` do the
+  `--protocol-only` has been done with RUNE on THORChain, and a partial withdraw of such a position, but not yet with CACAO, so start small. `rune-pool-add` and `rune-pool-withdraw` do the
   same with THORChain's RUNEPool (locked for about 30 days); not yet tried with
   real funds.
 
