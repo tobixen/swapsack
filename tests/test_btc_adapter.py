@@ -1076,3 +1076,118 @@ def test_parse_tx_summary_keeps_the_block_time():
     assert tx.block_time == 1_756_000_000
     unconfirmed = parse_tx_summary(_esplora_tx("ce" * 32, height=None, to="x"))
     assert unconfirmed.block_time is None
+
+
+# --- fee-rate estimate -------------------------------------------------------
+
+ESPLORA_A = "https://esplora-a.invalid/api"
+ESPLORA_B = "https://esplora-b.invalid/api"
+
+
+class _Estimates:
+    """An Esplora ``fee-estimates`` answer: what fetch_fee_rate reads of it."""
+
+    status_code = 200
+
+    def __init__(self, estimates: dict[str, float]) -> None:
+        self._estimates = estimates
+
+    def json(self) -> dict[str, float]:
+        return self._estimates
+
+    def raise_for_status(self) -> None:
+        pass
+
+
+def _fee_adapter(*outcomes: object) -> tuple[BtcAdapter, FakeSession]:
+    adapter = BtcAdapter([ESPLORA_A, ESPLORA_B])
+    session = FakeSession(*outcomes)
+    adapter._session = session  # type: ignore[assignment]
+    return adapter, session
+
+
+def test_fee_rate_takes_the_higher_of_two_esploras(no_sleep):
+    # Seen 2026-11-26: Blockstream answered 0.129 sat/vB for 4 blocks while
+    # mempool.space said 5.5, and an LP withdraw built on the former sat in
+    # the mempool. One explorer's estimate is not to be trusted on its own.
+    adapter, session = _fee_adapter(
+        _Estimates({"3": 6.5, "4": 0.129, "6": 0.1}),
+        _Estimates({"3": 6.0, "4": 5.5, "6": 4.0}),
+    )
+    assert adapter.fetch_fee_rate(4) == 5.5
+    assert session.gets == [f"{ESPLORA_A}/fee-estimates", f"{ESPLORA_B}/fee-estimates"]
+
+
+def test_fee_rate_survives_the_second_opinion_failing(no_sleep, capsys):
+    import niquests
+
+    adapter, _ = _fee_adapter(
+        _Estimates({"2": 3.0}), niquests.exceptions.ReadTimeout("stalled")
+    )
+    assert adapter.fetch_fee_rate(2) == 3.0
+    # Only the pinned endpoint's answer counts, so the user hears about it.
+    assert "esplora-b.invalid" in capsys.readouterr().err
+
+
+def test_fee_rate_second_opinion_does_not_move_the_pin(no_sleep):
+    # The pin is where the wallet's addresses go next; a fee lookup that
+    # merely asked another host must not move them there.
+    adapter, _ = _fee_adapter(_Estimates({"2": 3.0}), _Estimates({"2": 4.0}))
+    adapter.fetch_fee_rate(2)
+    assert adapter.base_url == ESPLORA_A
+
+
+def test_fee_rate_with_a_single_esplora_asks_only_that_one(no_sleep):
+    # --esplora names *the* endpoint: no invented second operator.
+    adapter = BtcAdapter(ESPLORA_A)
+    session = FakeSession(_Estimates({"2": 3.0}))
+    adapter._session = session  # type: ignore[assignment]
+    assert adapter.fetch_fee_rate(2) == 3.0
+    assert session.gets == [f"{ESPLORA_A}/fee-estimates"]
+
+
+def test_fee_rate_missing_target_falls_back_to_the_highest_rate(no_sleep):
+    adapter, _ = _fee_adapter(_Estimates({"1": 9.0, "6": 2.0}), _Estimates({}))
+    assert adapter.fetch_fee_rate(2) == 9.0
+
+
+class _NotJson(_Estimates):
+    """A 200 that is not JSON: a maintenance page, a captive portal."""
+
+    def __init__(self) -> None:
+        super().__init__({})
+
+    def json(self) -> dict[str, float]:
+        import niquests
+
+        raise niquests.exceptions.JSONDecodeError("Expecting value", "<html>", 0)
+
+
+@pytest.mark.parametrize(
+    "garbage", [_NotJson(), _Estimates(["5.0"]), _Estimates({"2": "fast"})]
+)  # type: ignore[arg-type]
+def test_a_garbled_second_opinion_is_skipped(no_sleep, capsys, garbage):
+    # The second host is only asked for an opinion: an answer that is not a
+    # fee curve must not kill a send the pinned host could price.
+    adapter, _ = _fee_adapter(_Estimates({"2": 3.0}), garbage)
+    assert adapter.fetch_fee_rate(2) == 3.0
+    assert "esplora-b.invalid" in capsys.readouterr().err
+
+
+def test_a_host_that_just_failed_is_not_asked_again(no_sleep, capsys):
+    import niquests
+
+    # The first host timed out and the call fell over to the second: asking
+    # the dead one again for an opinion costs another read timeout.
+    stalled = niquests.exceptions.ReadTimeout("stalled")
+    adapter, session = _fee_adapter(stalled, _Estimates({"2": 3.0}))
+    assert adapter.fetch_fee_rate(2) == 3.0
+    assert session.gets == [f"{ESPLORA_A}/fee-estimates", f"{ESPLORA_B}/fee-estimates"]
+
+
+def test_no_usable_estimate_is_a_readable_network_error(no_sleep):
+    from swapsack.net import HTTP_ERRORS
+
+    adapter, _ = _fee_adapter(_Estimates({}), _Estimates({}))
+    with pytest.raises(HTTP_ERRORS, match="fee"):
+        adapter.fetch_fee_rate(2)

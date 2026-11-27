@@ -24,14 +24,6 @@ from swapsack.net import (
 )
 
 
-@pytest.fixture
-def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Swallow the backoff, and record what it would have slept."""
-    slept: list[float] = []
-    monkeypatch.setattr("swapsack.net.time.sleep", slept.append)
-    return slept
-
-
 def _client(*outcomes: object, **kwargs: object) -> tuple[HttpClient, FakeSession]:
     client = HttpClient(**kwargs)  # type: ignore[arg-type]
     session = FakeSession(*outcomes)
@@ -441,3 +433,28 @@ def test_a_throttle_outranks_a_timeout_in_the_giveup_message(no_sleep):
     )
     with pytest.raises(RateLimited):
         client._get_with_fallback("address/bc1q")
+
+
+# --- second opinions -----------------------------------------------------------
+
+
+def test_second_opinions_skip_the_pinned_endpoint_and_use_the_read_timeout(no_sleep):
+    client, session = _failover(FakeResponse(200), read_timeout=8.0, timeout=20.0)
+    answers = client._second_opinions("fee-estimates", parse=lambda r: r.status_code)
+    assert answers == [200]
+    assert session.gets == [f"{MEMPOOL}/fee-estimates"]
+    assert session.timeouts == [8.0]
+
+
+def test_a_refusing_second_opinion_is_reported_and_left_out(no_sleep, capsys):
+    client, session = _failover(FakeResponse(429))
+    assert client._second_opinions("fee-estimates", parse=lambda r: r) == []
+    # One try only: the caller already has an answer, so no retry, no backoff.
+    assert len(session.gets) == 1 and no_sleep == []
+    assert "mempool.space HTTP 429" in capsys.readouterr().err
+
+
+def test_a_second_opinion_never_moves_the_pin(no_sleep):
+    client, _ = _failover(FakeResponse(200))
+    client._second_opinions("fee-estimates", parse=lambda r: r)
+    assert client.base_url == BLOCKSTREAM

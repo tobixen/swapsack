@@ -16,11 +16,14 @@ import email.utils
 import re
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from typing import TypeVar
 from urllib.parse import urlsplit
 
 import niquests
+
+T = TypeVar("T")
 
 # Network + HTTP-status errors worth catching at call sites.
 HTTP_ERRORS = (niquests.exceptions.RequestException,)
@@ -275,6 +278,9 @@ class HttpClient:
         and guessing shorter is what earned the 429.
         """
         hosts = [urlsplit(u).netloc for u in urls]
+        # The URLs that failed in this call, for a caller about to ask the
+        # same endpoints something else (see FailoverHttpClient).
+        self._failed_urls: set[str] = set()
         last: Exception | None = None
         last_status: int | None = None
         last_throttle: object = None
@@ -287,11 +293,13 @@ class HttpClient:
                     )
                 except TRANSIENT_ERRORS as exc:
                     last = exc
+                    self._failed_urls.add(url)
                     self._report(hosts, index, lap, type(exc).__name__)
                     continue
                 status = getattr(resp, "status_code", None)
                 if status in THROTTLE_STATUSES:
                     last_status = status
+                    self._failed_urls.add(url)
                     last_throttle = resp
                     wait = max(wait, _retry_after(resp))
                     self._report(hosts, index, lap, f"HTTP {status}")
@@ -365,6 +373,51 @@ class FailoverHttpClient(HttpClient):
             else 0
         )
         ordered = self._candidates[start:] + self._candidates[:start]
-        resp, index = self._attempt([f"{base}/{suffix}" for base in ordered], **kwargs)
+        urls = [f"{base}/{suffix}" for base in ordered]
+        resp, index = self._attempt(urls, **kwargs)
         self.base_url = ordered[index]
+        self._just_failed = {
+            b for b, u in zip(ordered, urls, strict=True) if u in self._failed_urls
+        }
         return resp
+
+    def _second_opinions(
+        self, suffix: str, parse: Callable[[niquests.Response], T]
+    ) -> list[T]:
+        """``parse(GET {endpoint}/{suffix})`` from every *other* endpoint, once.
+
+        For an answer that is an *opinion* rather than a fact — a fee estimate
+        — where one endpoint can be confidently wrong while answering 200. Only
+        for paths that name nothing of the wallet; even so, every endpoint
+        learns that this IP is about to do something, which is a timing link a
+        caller has to be willing to give away.
+
+        Best effort, since the caller already holds the pinned endpoint's
+        answer: one try each, no retry, no pin move, and endpoints that failed
+        in the last :meth:`_get_with_fallback` are not asked again. A failure,
+        a status other than 200 or an answer ``parse`` rejects (``ValueError``,
+        ``TypeError``, ``KeyError``, ``AttributeError``) is reported and left
+        out.
+        """
+        skip = {self.base_url, *getattr(self, "_just_failed", ())}
+        answers = []
+        for base in self._candidates:
+            if base in skip:
+                continue
+            host = urlsplit(base).netloc
+            try:
+                resp = self._http.get(f"{base}/{suffix}", timeout=self._read_timeout)
+            except TRANSIENT_ERRORS as exc:
+                why = type(exc).__name__
+            else:
+                status = getattr(resp, "status_code", None)
+                if status != 200:
+                    why = f"HTTP {status}"
+                else:
+                    try:
+                        answers.append(parse(resp))
+                        continue
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        why = "an unusable answer"
+            print(f"note: {host} {why}, no second opinion from it", file=sys.stderr)
+        return answers

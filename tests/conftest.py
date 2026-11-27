@@ -248,3 +248,11 @@ def chainflip_vault_payload(
         + bytes([boost, broker])
         + affiliates
     )
+
+
+@pytest.fixture
+def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Swallow the backoff, and record what it would have slept."""
+    slept: list[float] = []
+    monkeypatch.setattr("swapsack.net.time.sleep", slept.append)
+    return slept

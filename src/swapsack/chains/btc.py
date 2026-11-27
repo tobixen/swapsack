@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Sequence
 
+import niquests
 from bitcoinlib.mnemonic import Mnemonic
 
 from swapsack.chains.base import AddressInfo, BalanceReport, TxEntry, TxSummary
@@ -101,6 +102,26 @@ def parse_tx_summary(payload: dict) -> TxSummary:
         inputs=tuple(spend(i) for i in payload.get("vin", [])),
         outputs=tuple(entry(o) for o in payload.get("vout", [])),
     )
+
+
+def _fee_curve(resp: object) -> dict[str, float]:
+    """An Esplora ``fee-estimates`` body as {target: sat/vB}, or ValueError.
+
+    Raises ``ValueError``/``TypeError`` for anything that is not a non-empty
+    mapping of numbers: a maintenance page, a list, ``{"2": "fast"}``.
+    """
+    body = resp.json()  # type: ignore[attr-defined]
+    if not isinstance(body, dict) or not body:
+        raise ValueError(f"not a fee curve: {type(body).__name__}")
+    return {str(k): float(v) for k, v in body.items()}
+
+
+def _fee_for(estimates: dict[str, float], target_blocks: int) -> float:
+    """One Esplora's rate for ``target_blocks``.
+
+    Without that target, the *highest* known rate, never the cheapest (M2).
+    """
+    return estimates.get(str(target_blocks)) or max(estimates.values())
 
 
 class BtcAdapter(FailoverHttpClient, UtxoTxBuilder):
@@ -262,11 +283,29 @@ class BtcAdapter(FailoverHttpClient, UtxoTxBuilder):
         )
 
     def fetch_fee_rate(self, target_blocks: int = 2) -> float:
+        """sat/vB to confirm within ``target_blocks``: the highest any Esplora says.
+
+        One explorer's estimate can be wrong while looking fine: on 2026-11-26
+        Blockstream said 0.129 sat/vB for 4 blocks while mempool.space said
+        5.5, and a transaction built on the former sat unconfirmed. So every
+        configured Esplora is asked and the highest rate wins: a stuck
+        transaction costs more than overpaying, and an inflated outlier is
+        still capped by ``--max-fee``. The path names no address, but the
+        second operator does learn that this IP is about to send, seconds
+        before the transaction reaches its mempool.
+        """
         resp = self._get_with_fallback("fee-estimates")
         resp.raise_for_status()
-        estimates = resp.json()
-        # Fall back to the *highest* known rate, never the cheapest/slowest (M2).
-        return float(estimates.get(str(target_blocks)) or max(estimates.values()))
+        try:
+            curves = [_fee_curve(resp)]
+        except (ValueError, TypeError):
+            curves = []
+        curves += self._second_opinions("fee-estimates", parse=_fee_curve)
+        if not curves:
+            raise niquests.exceptions.RequestException(
+                f"no usable fee estimate from {', '.join(self._candidates)}"
+            )
+        return max(_fee_for(c, target_blocks) for c in curves)
 
     def broadcast(self, raws: list[str]) -> str:
         txid = ""

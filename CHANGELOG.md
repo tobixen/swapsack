@@ -161,6 +161,13 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Fixed
 
+- **A BTC transaction could go out at a near-zero fee and stay unconfirmed.**
+  The fee rate came from one explorer, and Blockstream has been seen
+  answering 0.13 sat/vB where mempool.space said 5.5. Both explorers are now
+  asked and the higher rate is used (with `--esplora`, only that one). No
+  address is sent, but both now see your IP shortly before each BTC
+  transaction appears.
+
 - **`withdraw-liquidity` on BTC, DASH and ZEC could not withdraw.** Its
   trigger was exactly the network's dust threshold, which the vaults ignore
   (seen on BTC), so the trigger was lost and nothing came back. It is now one
