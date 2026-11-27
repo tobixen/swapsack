@@ -202,6 +202,10 @@ def base58check_encode(payload: bytes) -> str:
 class TronAdapter(HttpClient):
     chain = "TRON"
     asset = "TRON.TRX"
+    # Smallest amount step in 1e-8 units, for an amount computed rather than
+    # typed (an LP withdraw's dust+step trigger). Declared per class, never
+    # defaulted: a silent 1 broke TRON.
+    amount_step = THORCHAIN_UNITS_PER_SUN  # a sun
 
     def __init__(
         self,

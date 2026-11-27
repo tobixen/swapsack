@@ -115,6 +115,7 @@ class FakeThor:
 
 class FakeAdapter:
     def __init__(self, chain="BTC", problems=None):
+        self.amount_step = 1
         self.chain = chain
         self._problems = problems or []
         self.signed = False
@@ -508,7 +509,11 @@ def test_prepare_liquidity_defaults_to_dust_when_amount_none():
         amount=None,
         now=0,
     )
-    assert p.plan.amount == 1000  # dust_threshold from make_status
+    # One base unit OVER dust_threshold (1000 in make_status): Maya ignores an
+    # inbound of exactly the threshold. Three BTC withdraw triggers of exactly
+    # 10000 sats (Maya's BTC dust_threshold) were never observed, while the
+    # only BTC-side withdraw Midgard records sent 10001.
+    assert p.plan.amount == 1001
 
 
 def test_prepare_liquidity_withdraw_allows_zero_dust_threshold():
@@ -569,7 +574,102 @@ def test_prepare_liquidity_withdraw_allowed_when_lp_paused():
         amount=None,
         now=0,
     )
-    assert p.plan.amount == 1000
+    assert p.plan.amount == 1001
+
+
+def test_prepare_liquidity_withdraw_steps_over_dust_by_the_chains_smallest_unit():
+    # ADA amounts are 1e-8 here but must be whole lovelace (100 units): dust+1
+    # would be refused by the Cardano adapter, so the step is the adapter's.
+    adapter = FakeAdapter()
+    adapter.amount_step = 100
+    p = prepare_liquidity(
+        thorchain=FakeThor(),
+        adapter=adapter,
+        memo="-:ADA.ADA:10000",
+        amount=None,
+        now=0,
+    )
+    assert p.plan.amount == 1100
+
+
+def test_prepare_liquidity_withdraw_tron_steps_by_a_whole_sun():
+    # TRX amounts must be whole sun (100 units); dust+1 aborted every TRON
+    # withdraw in to_sun.
+    from swapsack.chains.tron import TronAdapter
+
+    adapter = FakeAdapter(chain="TRON")
+    adapter.amount_step = TronAdapter.amount_step
+    p = prepare_liquidity(
+        thorchain=FakeThor(chain="TRON", dust_threshold=10_000_000),
+        adapter=adapter,
+        memo="-:TRON.TRX:10000",
+        amount=None,
+        now=0,
+    )
+    assert TronAdapter.to_sun(p.plan.amount) == 100_001
+
+
+def _lp_adapter_classes():
+    from swapsack.chains.btc import BtcAdapter
+    from swapsack.chains.cardano import AdaAdapter
+    from swapsack.chains.dash import DashAdapter
+    from swapsack.chains.eth import EthAdapter
+    from swapsack.chains.tron import TronAdapter
+    from swapsack.chains.zcash import ZecAdapter
+
+    return {
+        BtcAdapter: 1,
+        DashAdapter: 1,
+        ZecAdapter: 1,
+        EthAdapter: 1,  # 1e8 units are whole multiples of a wei
+        AdaAdapter: 100,  # a lovelace
+        TronAdapter: 100,  # a sun
+    }
+
+
+@pytest.mark.parametrize(("cls", "step"), list(_lp_adapter_classes().items()))
+def test_every_lp_adapter_declares_its_amount_step(cls, step):
+    # Declared on each class, never defaulted: a silent default of 1 is what
+    # broke TRON.
+    assert cls.__dict__.get("amount_step") == step
+
+
+def test_prepare_liquidity_requires_an_amount_step():
+    adapter = FakeAdapter()
+    del adapter.amount_step
+    with pytest.raises(AttributeError):
+        prepare_liquidity(
+            thorchain=FakeThor(),
+            adapter=adapter,
+            memo="-:BTC.BTC:10000",
+            amount=None,
+            now=0,
+        )
+
+
+def test_prepare_liquidity_token_add_skips_the_native_dust_check():
+    # A token amount is not comparable with the native coin's dust_threshold.
+    p = prepare_liquidity(
+        thorchain=FakeThor(chain="ETH"),
+        adapter=FakeAdapter(chain="ETH"),
+        memo="+:ETH.USDC-0XA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48",
+        amount=500,
+        now=0,
+    )
+    assert p.plan.amount == 500
+
+
+@pytest.mark.parametrize("amount", [999, 1000])
+def test_prepare_liquidity_add_refuses_an_amount_at_or_below_dust(amount):
+    # An add the vault never observes is lost outright, not refunded.
+    with pytest.raises(SwapAborted, match="dust"):
+        prepare_liquidity(
+            thorchain=FakeThor(),
+            adapter=FakeAdapter(),
+            memo="+:BTC.BTC",
+            amount=amount,
+            now=0,
+        )
 
 
 # --- symmetric (two-sided) liquidity ---------------------------------------

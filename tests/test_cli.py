@@ -6491,3 +6491,210 @@ def test_confirm_prompt_does_not_call_everything_a_swap(monkeypatch, capsys):
     args = build_parser().parse_args(["cacao-pool-add", "--amount", "1", "--confirm"])
     assert cli.cmd_pool_add(args) == 0
     assert asked and "transaction shown above" in asked[0]
+
+
+# --- withdrawing a single-sided UTXO position: the trigger's sender ---------
+# Maya and THORChain match a withdraw to the address that SENT the trigger.
+# Coin selection used to take whatever UTXO the wallet had, so a position held
+# by an address that had since been emptied (the coins moved on as change to
+# another address) got triggers from an address with no position — each one
+# a lost dust deposit, and the CLI could not tell.
+
+HOLDER = "bc1qholder"
+OTHER = "bc1qother"
+
+
+def _btc_position(address=HOLDER):
+    from swapsack.thorchain import parse_liquidity_provider
+
+    return parse_liquidity_provider(
+        {
+            "asset": "BTC.BTC",
+            "asset_address": address,
+            "units": "4000000000000",
+            "asset_redeem_value": "150000",
+            "cacao_redeem_value": "9000000000000",
+        }
+    )
+
+
+def _wire_utxo_withdraw(
+    monkeypatch,
+    *,
+    balances,
+    holder=HOLDER,
+    memo="-:BTC.BTC:10000",
+    amount=None,
+    lookup_error=None,
+    inbound_error=None,
+):
+    """Run `_liquidity_utxo`'s withdraw against fakes; return what it reached.
+
+    ``balances`` maps each used address to the sats it holds (0 = used, empty).
+    ``holder`` is one address or a tuple of them.
+    """
+    holders = (holder,) if isinstance(holder, str) else holder
+    import swapsack.cli as cli
+    from swapsack.chains.coins import Utxo
+
+    seen = {"prepared": [], "queried": []}
+
+    class FakeBtc:
+        chain = "BTC"
+        asset = "BTC.BTC"
+        account = "m/84'/0'/0'"
+        change_path = "m/84'/0'/0'/1/0"
+        amount_step = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def derive_address(self, mnemonic, path=None):
+            return "bc1qchange"
+
+        def address_info(self, address):
+            return None  # unused: scan_account is stubbed
+
+        def fetch_utxos(self, address, *, include_unconfirmed=False):
+            value = balances[address]
+            return [Utxo(txid="aa" * 32, vout=0, value=value, address=address)]
+
+        def fetch_fee_rate(self, target_blocks=2):
+            return 5.0
+
+        def sweep_send_amount(self, total, n_inputs, fee_rate, memo_len=0, extra_fee=0):
+            return total - 800, 800
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def inbound_addresses(self):
+            if inbound_error is not None:
+                raise inbound_error
+            return {"BTC": SimpleNamespace(dust_threshold=10_000)}
+
+        def liquidity_provider(self, pool, address):
+            seen["queried"].append((pool, address))
+            if lookup_error is not None:
+                raise lookup_error
+            return _btc_position(address) if address in holders else None
+
+    def fake_scan(*, derive_address, probe, account):
+        return [
+            (f"m/84'/0'/0'/0/{i}", address, SimpleNamespace(confirmed=value, pending=0))
+            for i, (address, value) in enumerate(balances.items())
+        ]
+
+    def fake_prepare(**kwargs):
+        seen["prepared"].append(kwargs)
+        raise cli.SwapAborted("stop here")
+
+    monkeypatch.setattr("swapsack.chains.scan.scan_account", fake_scan)
+    monkeypatch.setattr(cli, "_liquidity_client", lambda args: FakeClient())
+    monkeypatch.setattr("swapsack.swap.prepare_liquidity", fake_prepare)
+    args = build_parser().parse_args(
+        ["withdraw-liquidity", "--asset", "BTC", "--backend", "maya"]
+    )
+    rc = cli._liquidity_utxo(
+        args,
+        lambda args, passphrase="": FakeBtc(),
+        memo=memo,
+        amount=amount,
+        credentials=(MNEMONIC, ""),
+    )
+    return rc, seen
+
+
+def test_withdraw_utxo_spends_only_from_the_address_holding_the_position(
+    monkeypatch,
+):
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch, balances={OTHER: 2_000_000, HOLDER: 50_000}
+    )
+    assert rc == 1  # fake_prepare's stop
+    (kwargs,) = seen["prepared"]
+    assert {u.address for u in kwargs["scanned_utxos"]} == {HOLDER}
+
+
+def test_withdraw_utxo_refuses_when_the_holder_is_empty(monkeypatch, capsys):
+    # The live case: the position's address was emptied and the wallet's coins
+    # sat on another address. Sending from there cannot withdraw anything.
+    rc, seen = _wire_utxo_withdraw(monkeypatch, balances={OTHER: 2_000_000, HOLDER: 0})
+    assert rc == 1
+    assert seen["prepared"] == []
+    err = capsys.readouterr().err
+    assert HOLDER in err
+    # Fee-aware: the trigger (10001), its fee with margin (2 x 800) and a
+    # change floor of one more trigger, so following the hint works.
+    assert f"swapsack send --asset BTC --amount 0.00021602 {HOLDER}" in err
+
+
+def test_withdraw_utxo_refuses_when_no_used_address_holds_a_position(
+    monkeypatch, capsys
+):
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch, balances={OTHER: 2_000_000}, holder="bc1qnobody"
+    )
+    assert rc == 1
+    assert seen["prepared"] == []
+    assert "no BTC.BTC position" in capsys.readouterr().err
+
+
+def test_withdraw_utxo_refuses_positions_on_two_addresses(monkeypatch, capsys):
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 50_000},
+        holder=(OTHER, HOLDER),
+    )
+    assert rc == 1
+    assert seen["prepared"] == []
+    err = capsys.readouterr().err
+    assert OTHER in err and HOLDER in err
+
+
+def test_withdraw_utxo_refuses_when_the_lp_lookup_fails(monkeypatch, capsys):
+    import niquests
+
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={HOLDER: 50_000},
+        lookup_error=niquests.exceptions.ConnectionError("down"),
+    )
+    assert rc == 1
+    assert seen["prepared"] == []
+    assert "LP lookup failed" in capsys.readouterr().err
+
+
+def test_withdraw_utxo_hint_survives_an_inbound_lookup_failure(monkeypatch, capsys):
+    import niquests
+
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 0},
+        inbound_error=niquests.exceptions.ConnectionError("down"),
+    )
+    assert rc == 1  # ABORTED, not a traceback
+    assert seen["prepared"] == []
+    err = capsys.readouterr().err
+    assert HOLDER in err
+    assert "lookup failed" in err
+
+
+def test_add_liquidity_utxo_makes_no_position_lookup(monkeypatch):
+    # The sender rule is a withdraw's; an add spends as before.
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 50_000},
+        memo="+:BTC.BTC",
+        amount=100_000,
+    )
+    assert seen["queried"] == []
+    (kwargs,) = seen["prepared"]
+    assert {u.address for u in kwargs["scanned_utxos"]} == {OTHER, HOLDER}

@@ -108,6 +108,10 @@ class BtcAdapter(FailoverHttpClient, UtxoTxBuilder):
 
     chain = "BTC"
     asset = "BTC.BTC"
+    # Smallest amount step in 1e-8 units, for an amount computed rather than
+    # typed (an LP withdraw's dust+step trigger). Declared per class, never
+    # defaulted: a silent 1 broke TRON.
+    amount_step = 1
     # UtxoTxBuilder knobs (P2WPKH sizing is its default script)
     witness_type = "segwit"
     default_derivation = DEFAULT_DERIVATION

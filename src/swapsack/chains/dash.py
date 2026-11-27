@@ -288,6 +288,10 @@ class DashAdapter(HttpClient, UtxoTxBuilder):
 
     chain = "DASH"
     asset = "DASH.DASH"
+    # Smallest amount step in 1e-8 units, for an amount computed rather than
+    # typed (an LP withdraw's dust+step trigger). Declared per class, never
+    # defaulted: a silent 1 broke TRON.
+    amount_step = 1
     # The DASH.DASH pool exists only on Maya — and THORChain answers an LP probe
     # for a pool it doesn't run with a 500, not a clean "no position" 404.
     lp_backends = ("maya",)

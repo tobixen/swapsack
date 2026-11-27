@@ -1695,19 +1695,30 @@ def _no_utxos_message(args: argparse.Namespace) -> str:
     )
 
 
+def _scan_used(adapter, mnemonic: str) -> list:  # noqa: ANN001 (UTXO adapter)
+    """Gap-limit scan the account: ``(path, address, info)`` per used address."""
+    from swapsack.chains.scan import scan_account
+
+    return scan_account(
+        derive_address=lambda p: adapter.derive_address(mnemonic, p),
+        probe=adapter.address_info,
+        account=adapter.account,
+    )
+
+
 def _spendable_utxos(
     adapter,  # noqa: ANN001 (any UTXO-chain adapter)
     mnemonic: str,
     args: argparse.Namespace,
+    records: list | None = None,
 ) -> list[Utxo]:
     """Gap-limit scan the wallet's account and collect what it may spend.
 
     Confirmed outputs only, unless ``--allow-unconfirmed`` opts into the
     mempool ones too — see :func:`_price_unconfirmed`, which must then price
-    them before anything is built.
+    them before anything is built. ``records`` is an already-made
+    :func:`_scan_used` result, to spare a caller that needed it a second scan.
     """
-    from swapsack.chains.scan import scan_account
-
     allow_unconfirmed = getattr(args, "allow_unconfirmed", False)
     if allow_unconfirmed and not adapter.unconfirmed_spendable:
         print(
@@ -1716,11 +1727,8 @@ def _spendable_utxos(
             file=sys.stderr,
         )
         allow_unconfirmed = False
-    records = scan_account(
-        derive_address=lambda p: adapter.derive_address(mnemonic, p),
-        probe=adapter.address_info,
-        account=adapter.account,
-    )
+    if records is None:
+        records = _scan_used(adapter, mnemonic)
     return [
         dataclasses.replace(u, path=path)
         for path, address, info in records
@@ -1839,14 +1847,7 @@ def _owned_addresses(adapter, mnemonic: str) -> dict[str, str]:  # noqa: ANN001
     is told about by the chain, and needs the path for each one to sign, plus
     the whole set to tell its own change from a payee.
     """
-    from swapsack.chains.scan import scan_account
-
-    records = scan_account(
-        derive_address=lambda p: adapter.derive_address(mnemonic, p),
-        probe=adapter.address_info,
-        account=adapter.account,
-    )
-    return {address: path for path, address, _ in records}
+    return {address: path for path, address, _ in _scan_used(adapter, mnemonic)}
 
 
 def cmd_bump(args: argparse.Namespace) -> int:
@@ -3156,7 +3157,17 @@ def _liquidity_utxo(
 
     mnemonic, passphrase = credentials or _load_mnemonic(args)
     with adapter_factory(args, passphrase) as adapter, _liquidity_client(args) as thor:
-        utxos = _spendable_utxos(adapter, mnemonic, args)
+        records = _scan_used(adapter, mnemonic)
+        utxos = _spendable_utxos(adapter, mnemonic, args, records)
+        fee_rate = adapter.fetch_fee_rate(_fee_blocks(args))
+        if memo.startswith("-"):
+            try:
+                utxos = _withdraw_trigger_utxos(
+                    args, adapter, thor, memo, records, utxos, fee_rate
+                )
+            except SwapAborted as exc:
+                print(f"ABORTED: {exc}", file=sys.stderr)
+                return 1
         if not utxos:
             print(
                 f"no spendable {adapter.chain} (add needs funds; withdraw needs "
@@ -3165,7 +3176,6 @@ def _liquidity_utxo(
             )
             return 1
         change_address = adapter.derive_address(mnemonic, adapter.change_path)
-        fee_rate = adapter.fetch_fee_rate(_fee_blocks(args))
         utxos = _price_unconfirmed(adapter, utxos, fee_rate)
         if sweep:
             total = sum(u.value for u in utxos)
@@ -3215,6 +3225,102 @@ def _liquidity_utxo(
         )
         print(f"{label} fee: {prepared.built.fee} {rate}{eur}{_fee_note(prepared)}")
         return _confirm_and_execute(prepared, adapter, args)
+
+
+def _withdraw_trigger_utxos(
+    args: argparse.Namespace,
+    adapter,  # noqa: ANN001 (any UTXO-chain adapter)
+    thor,  # noqa: ANN001 (ThorchainClient)
+    memo: str,
+    records: list,
+    utxos: list[Utxo],
+    fee_rate: float,
+) -> list[Utxo]:
+    """The UTXOs a single-sided withdraw trigger may spend: the holder's only.
+
+    The network matches a withdraw to the address that *sent* the trigger, so
+    an input from any other address makes it a deposit that withdraws nothing
+    (and, at dust size, is simply lost). The position's address is found the
+    way `balance` finds it, by asking the backend about every used address.
+    Raises :class:`SwapAborted` when no used address holds a position, or when
+    the one that does has nothing left to spend — then the user must fund it.
+    """
+    pool = memo.split(":")[1]
+    holders = []
+    for _, address, _ in records:
+        try:
+            position = thor.liquidity_provider(pool, address)
+        except HTTP_ERRORS as exc:
+            raise SwapAborted(
+                f"{args.backend} LP lookup failed ({exc}); cannot tell which "
+                f"address must send the withdraw trigger"
+            ) from exc
+        if position is not None:
+            holders.append(address)
+    if not holders:
+        raise SwapAborted(
+            f"no {pool} position on {args.backend} under any of your "
+            f"{len(records)} used {adapter.chain} addresses; a trigger would "
+            f"withdraw nothing (see `swapsack balance`)"
+        )
+    if len(holders) > 1:
+        # One trigger withdraws one address's position; which one is the
+        # user's call, and there is no flag to name it yet.
+        raise SwapAborted(
+            f"{len(holders)} of your {adapter.chain} addresses hold a {pool} "
+            f"position ({', '.join(holders)}); withdrawing more than one is "
+            f"not supported"
+        )
+    (holder,) = holders
+    mine = [u for u in utxos if u.address == holder]
+    if not mine:
+        held = (
+            f"the {pool} position is held by {holder}, which has no spendable "
+            f"{adapter.chain}. The withdraw trigger must come from that "
+            f"address, so fund it first"
+        )
+        raise SwapAborted(
+            f"{held}{_funding_hint(adapter, thor, memo, holder, fee_rate)}"
+        )
+    return mine
+
+
+def _funding_hint(
+    adapter,  # noqa: ANN001 (any UTXO-chain adapter)
+    thor,  # noqa: ANN001 (ThorchainClient)
+    memo: str,
+    holder: str,
+    fee_rate: float,
+) -> str:
+    """How much to send ``holder`` so that a withdraw trigger from it works.
+
+    The trigger, its fee twice over (the estimate is for a change-less spend),
+    and one more trigger's worth as change: a change output under the chain's
+    floor is folded into the fee, which can then trip ``--max-fee`` (ADA's
+    min-ADA does exactly that to a bare 2 x trigger).
+    """
+    from swapsack.chains.coins import InsufficientFunds
+
+    try:
+        status = thor.inbound_addresses().get(adapter.chain)
+    except HTTP_ERRORS as exc:
+        return f" (inbound lookup failed ({exc}), so no amount to suggest)"
+    if status is None:
+        return f" (the backend lists no {adapter.chain} vault, so no amount to suggest)"
+    trigger = status.dust_threshold + adapter.amount_step
+    try:
+        _, fee = adapter.sweep_send_amount(
+            trigger * 100, 1, fee_rate, memo_len=len(memo.encode())
+        )
+    except (InsufficientFunds, *HTTP_ERRORS) as exc:
+        return (
+            f" (fee estimate failed ({exc}): send the {trigger}-unit trigger plus fees)"
+        )
+    need = 2 * trigger + 2 * fee
+    return (
+        f", e.g. `swapsack send --asset {adapter.chain} --amount "
+        f"{need / THORCHAIN_UNIT:.8f} {holder}`, and rerun once it confirms"
+    )
 
 
 def _eth_lp_build_kwargs(
@@ -3806,19 +3912,12 @@ def _no_history_reason(chain: str) -> str:
 
 def _scan_records(adapter, mnemonic: str) -> list[tuple[str, str]]:  # noqa: ANN001
     """The wallet's used ``(path, address)`` pairs on a UTXO chain."""
-    from swapsack.chains.scan import scan_account
-
     print(
         f"scanning {adapter.chain} addresses (this can take ~10s):",
         file=sys.stderr,
         flush=True,
     )
-    found = scan_account(
-        derive_address=lambda path: adapter.derive_address(mnemonic, path),
-        probe=adapter.address_info,
-        account=adapter.account,
-    )
-    return [(path, address) for path, address, _ in found]
+    return [(path, address) for path, address, _ in _scan_used(adapter, mnemonic)]
 
 
 def _wallet_history(adapter, mnemonic: str, limit: int):  # noqa: ANN001, ANN202

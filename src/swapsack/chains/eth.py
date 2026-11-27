@@ -529,6 +529,10 @@ class EthAdapter(HttpClient):
     """
 
     chain = "ETH"
+    # Smallest amount step in 1e-8 units, for an amount computed rather than
+    # typed (an LP withdraw's dust+step trigger). Declared per class, never
+    # defaulted: a silent 1 broke TRON.
+    amount_step = 1  # 1e8 units are whole multiples of a wei
     asset = "ETH.ETH"
     native_symbol = "ETH"
     token_suffix = "ETH"  # balance label suffix, e.g. "USDC-ETH"

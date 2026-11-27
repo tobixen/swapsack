@@ -107,6 +107,14 @@ zero: USDT-ETH, ETH-ARB, USDC-ARB, AVAX, USDC-AVAX, USDT-AVAX, BNB, DASH, RUNE
 **Liquidity (experimental).** `add-liquidity` / `withdraw-liquidity` add or
 remove liquidity on a THORChain pool.  By adding liquidity one will earn a share of that pool's swap fees, but it's not without risks.  As of 2026-06-28 THORChain rejects new liquidity for all assets, probably due to a switch to protocol-owned liquidity (POL).  It's still possible to use `add-liquidity --backend maya`.
 
+A single-sided **BTC, DASH or ZEC** position belongs to the address that sent
+the add, and only a withdraw sent *from that address* reaches it.  The add
+usually spends that address empty (its change goes elsewhere), so
+`withdraw-liquidity` often has nothing there to send the trigger from: it then
+sends nothing, names the address and suggests a `swapsack send` to fund it
+first.  ADA needs none of this, since its liquidity always uses your first
+address and keeps the change there.
+
 For bigger amounts, *double-sided* (symmetric) liquidity is preferable to
 single-sided: it enters at the current pool ratio and so takes **no entry
 slip**.  `add-liquidity --symmetric` does this, currently for **EVM assets

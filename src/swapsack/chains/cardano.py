@@ -174,6 +174,10 @@ class AdaAdapter(HttpClient, GatedTxBuilder):
     # The ADA.ADA pool exists only on Maya.
     lp_backends = ("maya",)
     memo_max_bytes = MEMO_MAX_BYTES
+    # Smallest amount step in 1e-8 units, for an amount computed rather than
+    # typed (an LP withdraw's dust+step trigger). Declared per class, never
+    # defaulted: a silent 1 broke TRON.
+    amount_step = LOVELACE_TO_UNITS  # a lovelace
     # 0.5 ADA. A simple payment costs ~0.17-0.2 ADA; this leaves room for many
     # inputs while still catching a fee that is wrong by an order of magnitude.
     default_max_fee = 50_000_000

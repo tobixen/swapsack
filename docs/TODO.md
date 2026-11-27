@@ -572,14 +572,21 @@ and released.
 
 ## Other known gaps
 
-- **A deposit below the inbound's dust threshold is not refused.** An
-  `add-liquidity` amount above the chain's own dust floor but under Maya's or
-  THORChain's `dust_threshold` is a valid transaction that the protocol never
-  observes, so the funds are lost: ADA between min-ADA (~0.97) and 1 ADA, BTC
-  between 546 sats and 10,000. `prepare_liquidity` (`swap.py`) uses the
-  threshold only for the withdraw trigger. Fix: refuse a user-given amount
-  under `status.dust_threshold` there, for every chain (found in the review
-  of the Cardano work).
+- **The symmetric asset leg is not checked against the dust threshold.**
+  `prepare_liquidity` refuses a single-sided add at or below the inbound's
+  `dust_threshold` (the protocol never observes it, so the funds are lost),
+  but `prepare_symmetric_liquidity`'s asset leg has no such check. Only EVM
+  assets go symmetric today, and their native thresholds are 0 or tiny, so
+  this is latent. A token add is not checked either: its amount is in the
+  token, the threshold in the native coin.
+
+- **UTXO liquidity adds leave the position on an address they empty.** A
+  BTC/DASH/ZEC add spends from any of the wallet's addresses and sends change
+  to the change address, so the position sits on the add's first input
+  address, usually emptied by the add. `withdraw-liquidity` then has to be
+  told to fund that address first. Fix: pin a UTXO add to one address, as the
+  ADA adapter already does (spend from it, change back to it), and add a way
+  to pick the address when positions sit on several (today refused).
 
 - **The Cloudflare error-code match is tested only against a reconstructed
   page.** `net.py` finds the code in `<span class="cf-error-code">`, but the

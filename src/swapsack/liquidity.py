@@ -1,8 +1,10 @@
 """THORChain/Maya liquidity-provision memos + maths (experimental).
 
 Add (single-sided / asymmetric): deposit the asset to the inbound vault with
-memo ``+:POOL``. Withdraw: send a dust tx to the vault with
-``-:POOL:<basis_points>`` (1..10000) from the address that provided. No quote
+memo ``+:POOL``. Withdraw: send one unit over the vault's dust threshold
+(the vaults ignore exactly-dust) with ``-:POOL:<basis_points>`` (1..10000)
+from the address that provided — that address alone, as the trigger's sender
+is what the network matches. No quote
 is involved — this is not a swap. Risk (impermanent loss, RUNE price, protocol)
 and fee yield both scale ~linearly with the deposit; the thing that penalises a
 small position is the roughly *fixed* round-trip transaction cost (add +

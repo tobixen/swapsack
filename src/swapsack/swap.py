@@ -368,14 +368,32 @@ def prepare_liquidity(
                 f"an add would "
                 f"be observed and then refunded minus gas. Not broadcasting."
             )
-    # A withdraw (amount=None) triggers with a nominal deposit of the chain's
-    # dust_threshold. That is legitimately 0 on EVM chains (Maya reports "0" for
-    # ETH/ARB/KUJI/THOR): a 0-value native tx carrying the memo is exactly how
-    # those chains trigger a withdraw, so 0 must NOT be treated as an error here
-    # — doing so locked every EVM LP position. UTXO chains report a real
-    # nonzero dust; a genuinely below-dust BTC output (only from a malformed
-    # node response) is rejected by the network at broadcast, not silently lost.
-    deposit_amount = status.dust_threshold if amount is None else amount
+    # A withdraw (amount=None) triggers with a nominal deposit one base unit
+    # OVER the chain's dust_threshold: the vaults ignore an inbound of exactly
+    # the threshold. Three BTC triggers of exactly 10000 sats (Maya's BTC
+    # dust_threshold) were never observed, and the only BTC-side withdraw
+    # Midgard records sent 10001. The threshold is legitimately 0 on EVM chains
+    # (Maya reports "0" for ETH/ARB/KUJI/THOR): a 0-value native tx carrying the
+    # memo is exactly how those chains trigger a withdraw, so 0 stays 0 and
+    # must NOT be treated as an error here — doing so locked every EVM LP
+    # position.
+    dust = status.dust_threshold
+    if amount is None:
+        # One *spendable* unit over: 1 base unit, except on a chain whose
+        # amounts come in coarser steps (ADA: a lovelace, TRX: a sun).
+        deposit_amount = dust + adapter.amount_step if dust > 0 else 0
+    else:
+        # dust_threshold is in the chain's native coin; a token add's amount is
+        # in the token, so the two do not compare.
+        token = "-" in memo.split(":")[1] if ":" in memo else False
+        if dust > 0 and amount <= dust and not token:
+            # Unobserved is not refunded: the deposit is simply gone.
+            raise SwapAborted(
+                f"{amount} base units is at or below {adapter.chain}'s dust "
+                f"threshold ({dust}); the vault would never observe it and the "
+                f"deposit would be lost"
+            )
+        deposit_amount = amount
     return adapter.build_and_verify_deposit(
         vault=status.address, memo=memo, amount=deposit_amount, now=now, **build_kwargs
     )

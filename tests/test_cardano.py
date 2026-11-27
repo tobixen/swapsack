@@ -561,3 +561,11 @@ def test_an_odd_answer_after_submit_warns_the_tx_may_be_live(adapter):
     adapter._session = FakeSession(FakeSubmit(202, "ok"))  # type: ignore[assignment]
     with pytest.raises(RuntimeError, match=f"may have been broadcast.*{txid}"):
         adapter.broadcast([raw])
+
+
+def test_ada_amount_step_is_one_lovelace():
+    # prepare_liquidity steps an LP withdraw trigger over dust by this; 1 base
+    # unit would be "finer than a lovelace" and refused at build.
+    from swapsack.chains.cardano import LOVELACE_TO_UNITS, AdaAdapter
+
+    assert AdaAdapter.amount_step == LOVELACE_TO_UNITS

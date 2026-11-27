@@ -172,6 +172,10 @@ class ZecAdapter(GatedTxBuilder):
     """
 
     chain = "ZEC"
+    # Smallest amount step in 1e-8 units, for an amount computed rather than
+    # typed (an LP withdraw's dust+step trigger). Declared per class, never
+    # defaulted: a silent 1 broke TRON.
+    amount_step = 1
     asset = "ZEC.ZEC"
     unconfirmed_spendable = False  # lightwalletd indexes mined outputs only
     default_derivation = DEFAULT_DERIVATION

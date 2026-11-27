@@ -161,6 +161,17 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Fixed
 
+- **`withdraw-liquidity` on BTC, DASH and ZEC could not withdraw.** Its
+  trigger was exactly the network's dust threshold, which the vaults ignore
+  (seen on BTC), so the trigger was lost and nothing came back. It is now one
+  unit above that, on ADA too. The trigger also has to come from the address
+  that added the liquidity, but it was sent from wherever the wallet's coins
+  were. It is now sent only from that address. When that address is empty,
+  nothing is sent: the CLI names the address and how much to send it first.
+  It also refuses when none of your addresses holds a position in the pool.
+  An `add-liquidity` at or below the dust threshold is refused, since it too
+  would be lost.
+
 - **DASH keeps working when insight.dash.org is down.** Reads and broadcasts
   now fall over to a second explorer (a Blockbook run by Atomic Wallet) when
   insight.dash.org does not answer or answers with a server error, as it did
