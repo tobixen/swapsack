@@ -14,6 +14,9 @@ exclude = [
   # Volunteer-run signet faucet that goes offline for days (bot abuse, 522s);
   # an outage there must not block a push.
   '^https?://signetfaucet\.com(/|$|[?#])',
+  # Maya's site gave lychee and curl Cloudflare errors on 2026-11-27 (1014,
+  # then 403), blocking every push. Drop this once it answers lychee again.
+  '^https?://(www\.)?mayaprotocol\.com(/|$|[?#])',
 ]
 
 # Hosts that rate-limit or block automated requests still count as reachable.
