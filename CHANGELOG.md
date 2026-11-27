@@ -170,7 +170,9 @@ automatically from git tags (PEP 440 / SemVer).
   nothing is sent: the CLI names the address and how much to send it first.
   It also refuses when none of your addresses holds a position in the pool.
   An `add-liquidity` at or below the dust threshold is refused, since it too
-  would be lost.
+  would be lost. A full single-sided BTC withdraw on Maya has since been done
+  this way with real funds (2026-11-27); DASH, ZEC and ADA withdraws are
+  still untried.
 
 - **DASH keeps working when insight.dash.org is down.** Reads and broadcasts
   now fall over to a second explorer (a Blockbook run by Atomic Wallet) when

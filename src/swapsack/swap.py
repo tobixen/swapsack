@@ -372,7 +372,10 @@ def prepare_liquidity(
     # OVER the chain's dust_threshold: the vaults ignore an inbound of exactly
     # the threshold. Three BTC triggers of exactly 10000 sats (Maya's BTC
     # dust_threshold) were never observed, and the only BTC-side withdraw
-    # Midgard records sent 10001. The threshold is legitimately 0 on EVM chains
+    # Midgard records sent 10001. A 10001-sat trigger from the holding address
+    # paid out on 2026-11-27 — but the sender changed in the same attempt, so
+    # that success alone does not show which of the two mattered. The
+    # threshold is legitimately 0 on EVM chains
     # (Maya reports "0" for ETH/ARB/KUJI/THOR): a 0-value native tx carrying the
     # memo is exactly how those chains trigger a withdraw, so 0 stays 0 and
     # must NOT be treated as an error here — doing so locked every EVM LP
