@@ -161,6 +161,11 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Fixed
 
+- **A service that says it is down is no longer reported as "rate-limited".**
+  When a server answers that it is unavailable and says why (such as
+  Chainflip's quote API, down for maintenance since its November 2026
+  exploit), the warning and the error now show that reason.
+
 - **A BTC transaction could go out at a near-zero fee and stay unconfirmed.**
   The fee rate came from one explorer, and Blockstream has been seen
   answering 0.13 sat/vB where mempool.space said 5.5. Both explorers are now

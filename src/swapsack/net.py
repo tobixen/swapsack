@@ -7,12 +7,15 @@ httpx.
 Reads are retried and report themselves in a line a user can act on; writes are
 neither — see :meth:`HttpClient._get` and :class:`HostUnreachable`. A read is
 retried on a transport failure *and* on a throttle (429/503), since a deep
-listing draws one out of a public explorer sooner or later.
+listing draws one out of a public explorer sooner or later. A 503 that says
+why the service is down is retried the same way, but reported with its reason
+(:class:`ServiceUnavailable`) instead of as a throttle.
 """
 
 from __future__ import annotations
 
 import email.utils
+import json
 import re
 import sys
 import time
@@ -67,6 +70,59 @@ class RateLimited(HostUnreachable):
     that can honestly return a *short* history can tell the two apart (see
     :func:`swapsack.chains.history.collect_pages`).
     """
+
+
+class ServiceUnavailable(RateLimited):
+    """Every endpoint's last answer was a 503 that *said why* it is down.
+
+    Chainflip's quote API, in safe mode after its 2026-11-21 vault exploit,
+    answers ``503 {"message": "Quoting is currently unavailable due to
+    maintenance"}`` with no ``Retry-After``; calling that "rate-limited" sent
+    one diagnosis off chasing CI runner IP ranges. The handling is a
+    throttle's — Koios (PostgREST) states "Retrying the connection." in the
+    same shape under passing load, so the retries stay — only the words
+    change. A subclass of :class:`RateLimited` so every walk that degrades on
+    a throttle degrades on this the same way.
+    """
+
+
+# The longest server-stated reason worth repeating on a terminal.
+_MAX_REASON = 120
+# What the server may be echoing back and must not reach a pasted terminal: a
+# long run of base58/bech32/hex-ish characters (an address, txid or key), a
+# path (the request's own URL), or a long number (the amount being quoted).
+_ECHO_LIKE = re.compile(r"[A-Za-z0-9]{20,}|/|[0-9]{6,}")
+
+
+def _stated_outage(resp: object) -> str | None:
+    """The reason a 503 gives for the service being down, or None.
+
+    Only a JSON body with a string ``message`` and no ``Retry-After`` counts:
+    a ``Retry-After`` is a request to be retried, and a bare or HTML 503 says
+    nothing beyond "not now". The reason is shown only when harmless (printable
+    ASCII, short, no address, path or amount); otherwise it is replaced by a
+    stub, so the error still reads as an outage.
+    """
+    if getattr(resp, "status_code", None) != 503:
+        return None
+    headers = getattr(resp, "headers", None)
+    if hasattr(headers, "get") and headers.get("Retry-After"):
+        return None
+    try:
+        body = json.loads(getattr(resp, "text", "") or "")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    message = body.get("message") if isinstance(body, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        return None
+    message = message.strip()
+    if (
+        len(message) > _MAX_REASON
+        or not all(" " <= c <= "~" for c in message)
+        or _ECHO_LIKE.search(message)
+    ):
+        return "service unavailable (reason withheld)"
+    return message
 
 
 def _retry_after(resp: object) -> float:
@@ -174,6 +230,18 @@ def _describe_throttle(
     return f"{line}\n{hint}" if hint else line
 
 
+def _describe_outage(
+    hosts: Sequence[str], reasons: Sequence[str], attempts: int, hint: str | None
+) -> str:
+    """One line for endpoints that all said they are down, and why."""
+    line = (
+        f"{', '.join(dict.fromkeys(hosts))} is unavailable "
+        f"(HTTP 503: {'; '.join(dict.fromkeys(reasons))}) "
+        f"— gave up after {attempts} attempts"
+    )
+    return f"{line}\n{hint}" if hint else line
+
+
 class HttpClient:
     """A lazily-created, reusable HTTP session with a context-manager lifecycle."""
 
@@ -276,6 +344,10 @@ class HttpClient:
         then ``Retry-After`` (capped at :data:`MAX_RETRY_AFTER`) sets the floor
         for the wait: it is the endpoint telling us what it takes to be served,
         and guessing shorter is what earned the 429.
+
+        A 503 stating why the service is down (:func:`_stated_outage`) is
+        handled as a throttle, but when it is every endpoint's last answer the
+        give-up is :class:`ServiceUnavailable`, carrying the reason.
         """
         hosts = [urlsplit(u).netloc for u in urls]
         # The URLs that failed in this call, for a caller about to ask the
@@ -284,9 +356,13 @@ class HttpClient:
         last: Exception | None = None
         last_status: int | None = None
         last_throttle: object = None
+        # Each endpoint's stated outage reason in its latest answer, or None
+        # when that answer was anything else.
+        outages: dict[int, str | None] = {}
         for lap in range(self._retries + 1):
             wait = self._backoff * 2**lap
             for index, url in enumerate(urls):
+                outages[index] = None
                 try:
                     resp = getattr(self._http, method)(
                         url, timeout=self._read_timeout, **kwargs
@@ -302,7 +378,9 @@ class HttpClient:
                     self._failed_urls.add(url)
                     last_throttle = resp
                     wait = max(wait, _retry_after(resp))
-                    self._report(hosts, index, lap, f"HTTP {status}")
+                    reason = outages[index] = _stated_outage(resp)
+                    why = f"HTTP {status}: {reason}" if reason else f"HTTP {status}"
+                    self._report(hosts, index, lap, why)
                     continue
                 return resp, index
             if lap < self._retries:
@@ -310,6 +388,11 @@ class HttpClient:
         attempts = (self._retries + 1) * len(urls)
         # A throttle outranks a timeout when both happened: it is the half the
         # user can act on (wait, or point --esplora somewhere less busy).
+        reasons = [r for r in outages.values() if r]
+        if len(reasons) == len(urls):
+            raise ServiceUnavailable(
+                _describe_outage(hosts, reasons, attempts, self._hint)
+            ) from last
         if last_status is not None:
             raise RateLimited(
                 _describe_throttle(

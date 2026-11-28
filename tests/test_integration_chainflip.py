@@ -72,7 +72,19 @@ def test_btc_to_eth_quote_live():
     assert 0 < quote.fees.total_bps < 200
 
 
+def _quoting_is_up() -> None:
+    """Raise Chainflip's stated outage, if any, before a test that can't see it.
+
+    ``try_quote`` folds every HTTP failure into None ("can't serve this"), so
+    an outage would read as a broken backend. Asking directly first lets the
+    conftest hook turn it into a skip.
+    """
+    with ChainflipClient() as client:
+        client.quote(CHAINFLIP_ASSETS[BTC][:2], CHAINFLIP_ASSETS[ETH][:2], 10_000_000)
+
+
 def test_backend_quotes_through_the_shared_surface_live():
+    _quoting_is_up()
     backend = ChainflipBackend(ChainflipClient())
     try:
         quote = backend.try_quote(BTC, ETH, 10_000_000, None)
@@ -85,6 +97,7 @@ def test_backend_quotes_through_the_shared_surface_live():
 
 
 def test_same_chain_token_pair_quotes_live():
+    _quoting_is_up()
     backend = ChainflipBackend(ChainflipClient())
     try:
         assert backend.try_quote(ETH, USDC, 10_000_000, None) is not None

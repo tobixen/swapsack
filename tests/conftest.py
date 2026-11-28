@@ -43,6 +43,30 @@ def pytest_collection_modifyitems(
             item.add_marker(pytest.mark.filterwarnings("ignore::ResourceWarning"))
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item):
+    """Skip, not fail, a ``network`` test whose service says it is down.
+
+    A :class:`~swapsack.net.ServiceUnavailable` is the remote stating an outage
+    (Chainflip's safe mode after the 2026-11-21 exploit kept the scheduled job
+    red): nothing this repo can fix, and a red job that is always red hides
+    the failure that is ours. The skip carries the server's reason, so the
+    outage stays visible in the summary. Unit tests are not touched.
+
+    This also means the release workflow, which runs ``-m network``, is not
+    blocked by a third party's outage: deliberate, but those checks did not
+    run for that release.
+    """
+    from swapsack.net import ServiceUnavailable
+
+    try:
+        return (yield)
+    except ServiceUnavailable as exc:
+        if not item.get_closest_marker("network"):
+            raise
+        pytest.skip(f"service down: {exc}")
+
+
 @pytest.fixture(autouse=True)
 def _drain_keepalive_sockets(request: pytest.FixtureRequest):
     """Force GC of niquests/urllib3 keep-alive sockets in a network test's teardown.

@@ -21,6 +21,7 @@ from swapsack.net import (
     HostUnreachable,
     HttpClient,
     RateLimited,
+    ServiceUnavailable,
 )
 
 
@@ -433,6 +434,125 @@ def test_a_throttle_outranks_a_timeout_in_the_giveup_message(no_sleep):
     )
     with pytest.raises(RateLimited):
         client._get_with_fallback("address/bc1q")
+
+
+# --- declared outages -----------------------------------------------------------
+#
+# Chainflip went into safe mode after its 2026-11-21 vault exploit and has since
+# answered every quote with 503 {"message":"Quoting is currently unavailable due
+# to maintenance"} — from its own Express origin, no Retry-After. Reading that
+# as a throttle retried it pointlessly and told the user "rate-limited", which
+# sent the last diagnosis off chasing GitHub runner IP ranges.
+
+MAINTENANCE = '{"message":"Quoting is currently unavailable due to maintenance"}'
+
+
+def test_a_503_stating_an_outage_is_not_called_a_throttle(no_sleep):
+    client, _ = _client(*[FakeResponse(503, MAINTENANCE)] * 10)
+    with pytest.raises(ServiceUnavailable) as exc:
+        client._get("https://chainflip.example.com/v2/quote")
+    message = str(exc.value)
+    assert "chainflip.example.com" in message
+    assert "unavailable due to maintenance" in message
+    assert "rate-limited" not in message
+
+
+def test_a_stated_outage_is_retried_like_a_throttle(no_sleep):
+    # A message alone does not say the outage is long: Koios (PostgREST)
+    # answers 503 "Retrying the connection." under passing load. So the
+    # retries stay; only the verdict at the end changes.
+    client, session = _client(*[FakeResponse(503, MAINTENANCE)] * 10)
+    with pytest.raises(ServiceUnavailable):
+        client._get("https://chainflip.example.com/v2/quote")
+    assert len(session.gets) == DEFAULT_RETRIES + 1
+
+
+def test_a_transient_json_503_on_a_query_post_is_retried(no_sleep):
+    pgrst = FakeResponse(
+        503,
+        '{"code":"PGRST001","message":"Database client error. '
+        'Retrying the connection."}',
+    )
+    client, session = _client(pgrst, "body")
+    assert client._post_query("https://koios.example.com/api/v1/x") == "body"
+    assert len(session.posts) == 2
+
+
+def test_an_outage_beside_a_throttle_is_still_a_throttle(no_sleep):
+    # Only when *every* endpoint states an outage is it called one.
+    client, _ = _failover(
+        *[FakeResponse(503, MAINTENANCE), FakeResponse(429)] * 10, retries=1
+    )
+    with pytest.raises(RateLimited) as exc:
+        client._get_with_fallback("address/bc1q")
+    assert not isinstance(exc.value, ServiceUnavailable)
+
+
+def test_a_stated_outage_still_fails_over(no_sleep):
+    # The other endpoint is another operator, whose outage is its own.
+    client, session = _failover(FakeResponse(503, MAINTENANCE), "body")
+    assert client._get_with_fallback("address/bc1q") == "body"
+    assert len(session.gets) == 2
+
+
+def test_a_stated_outage_is_caught_wherever_a_throttle_is():
+    # Same retries, same degradation: a history walk that hits one still
+    # comes back INCOMPLETE rather than aborting (collect_pages).
+    assert issubclass(ServiceUnavailable, RateLimited)
+
+
+def test_a_503_with_retry_after_stays_a_throttle(no_sleep):
+    # "Come back in 5 s" is the server asking to be retried, message or not.
+    busy = FakeResponse(503, '{"message":"busy"}', Retry_After="5")
+    client, _ = _client(busy, "body")
+    assert client._get("https://mempool.example.com/api/x") == "body"
+
+
+def test_a_cloudflare_503_page_stays_a_throttle(no_sleep):
+    # No JSON message: nothing says why, so treat it as "not now" as before.
+    refusal = FakeResponse(503, "error code: 1015", Server="cloudflare")
+    client, _ = _client(*[refusal] * 10)
+    with pytest.raises(RateLimited):
+        client._get("https://mempool.example.com/api/x")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"message":"no such address bc1qsecretaddress0123456789"}',
+        '{"message":"bad\\u001b[2J escape"}',
+        '{"message":"' + "x" * 500 + '"}',
+        '{"message":"Cannot GET /v2/quote?amount=1"}',
+        '{"message":"amount 123456 below minimum"}',
+    ],
+)
+def test_the_stated_reason_is_shown_only_when_it_is_harmless(no_sleep, body):
+    # The message is the server's text: it must not put one of the wallet's
+    # addresses, a terminal escape or a novel on the screen.
+    client, _ = _client(*[FakeResponse(503, body)] * 10)
+    with pytest.raises(ServiceUnavailable) as exc:
+        client._get("https://chainflip.example.com/v2/quote")
+    message = str(exc.value)
+    assert "bc1qsecretaddress" not in message
+    assert "\x1b" not in message
+    assert "/v2/quote" not in message and "123456" not in message
+    assert "reason withheld" in message
+    assert len(message) < 200
+
+
+def test_a_hostile_nested_body_is_just_a_throttle(no_sleep):
+    body = "[" * 100_000 + "]" * 100_000
+    client, _ = _client(*[FakeResponse(503, body)] * 10)
+    with pytest.raises(RateLimited):
+        client._get("https://chainflip.example.com/v2/quote")
+
+
+def test_the_outage_note_carries_the_reason(no_sleep, capsys):
+    client, _ = _failover(FakeResponse(503, MAINTENANCE), "body")
+    client._get_with_fallback("address/bc1qsecretaddress")
+    err = capsys.readouterr().err
+    assert "unavailable due to maintenance" in err
+    assert "bc1qsecretaddress" not in err
 
 
 # --- second opinions -----------------------------------------------------------
