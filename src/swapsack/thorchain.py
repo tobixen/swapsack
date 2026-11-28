@@ -44,6 +44,26 @@ class ThorchainError(RuntimeError):
     """Raised when the THORChain API returns an error response."""
 
 
+class TradingHalted(ThorchainError):
+    """The node refused a quote because trading is halted (a mimir HALT key).
+
+    A ThorchainError like any other to the swap path and the backend fallback;
+    distinct so the live test suite can skip on a halt the network declared
+    (THORChain's BTC halt of 2026-11-28) instead of failing on it.
+    """
+
+
+# The node's wording for a quote refused under a trading halt (THORChain and
+# Maya share it).
+_HALT_MARKER = "trading is halted"
+
+
+def _quote_error(message: str) -> ThorchainError:
+    """The exception for a quote the node refused with ``message``."""
+    cls = TradingHalted if _HALT_MARKER in message else ThorchainError
+    return cls(message)
+
+
 @dataclasses.dataclass(frozen=True)
 class ChainStatus:
     """Per-chain state from ``/thorchain/inbound_addresses``."""
@@ -364,7 +384,7 @@ def parse_quote(payload: dict[str, Any]) -> Quote:
     Raises :class:`ThorchainError` if the payload carries an ``error`` field.
     """
     if "error" in payload:
-        raise ThorchainError(payload["error"])
+        raise _quote_error(str(payload["error"]))
     fees = payload["fees"]
     return Quote(
         # A native-source (RUNE/CACAO) swap is a MsgDeposit to the chain itself,
@@ -530,5 +550,8 @@ class ThorchainClient(FailoverHttpClient):
             except ValueError:
                 resp.raise_for_status()
             else:
-                raise ThorchainError(payload.get("error", resp.text))
+                # thornode's own {"error": ...}, or a grpc-gateway envelope
+                # {"code": 3, "message": ...} — the sentence, not the JSON.
+                message = payload.get("error") or payload.get("message")
+                raise _quote_error(str(message or resp.text))
         return parse_quote(resp.json())

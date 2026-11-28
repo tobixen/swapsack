@@ -8,7 +8,7 @@ with recorded fixtures cannot.
 import pytest
 
 from swapsack.cli import ASSET
-from swapsack.thorchain import ThorchainClient, ThorchainError
+from swapsack.thorchain import ThorchainClient, ThorchainError, TradingHalted
 
 pytestmark = pytest.mark.network
 
@@ -23,8 +23,11 @@ BCH_DEST = "qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a"
 def test_inbound_addresses_live():
     with ThorchainClient() as thor:
         chains = thor.inbound_addresses()
-    assert chains["BTC"].tradable
     assert chains["BTC"].address  # vault address present (used by LP)
+    if not chains["BTC"].tradable:
+        # A declared halt (mimir), not drift in the response; the conftest
+        # hook skips quote tests on a related condition (the node's refusal).
+        pytest.skip("service down: THORChain BTC trading is halted")
 
 
 def test_btc_to_eth_quote_live():
@@ -124,7 +127,7 @@ def test_small_high_fee_swap_rejected_at_default_tolerance_live():
     # quote. Guards both that behaviour and the 'price limit' substring that
     # swap._explain_quote_error keys on to produce its actionable abort message.
     with ThorchainClient() as thor:
-        with pytest.raises(ThorchainError, match="price limit"):
+        try:
             thor.quote_swap(
                 ASSET["TRX"],
                 ASSET["USDT-TRON"],
@@ -132,6 +135,12 @@ def test_small_high_fee_swap_rejected_at_default_tolerance_live():
                 TRON_DEST,
                 tolerance_bps=300,
             )
+        except TradingHalted:
+            raise  # a TRON or global halt: the conftest hook skips it
+        except ThorchainError as exc:
+            assert "price limit" in str(exc)
+        else:
+            pytest.fail("the quote was not refused")
 
 
 def test_eth_usdt_source_quote_live():

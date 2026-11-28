@@ -3,6 +3,8 @@
 Fixtures are trimmed real responses captured from the live API; see README.
 """
 
+import json
+
 import niquests
 import pytest
 
@@ -12,6 +14,7 @@ from swapsack.report import lp_row
 from swapsack.thorchain import (
     ThorchainClient,
     ThorchainError,
+    TradingHalted,
     normalize_txid,
     parse_inbound_addresses,
     parse_last_height,
@@ -255,6 +258,56 @@ def test_tx_status_queries_without_0x_prefix(monkeypatch):
     client._session = session
     client.tx_status("0x3a8927cc190f91d9")
     assert session.gets == ["https://node.example/mayachain/tx/status/3a8927cc190f91d9"]
+
+
+# --- trading halts -------------------------------------------------------------
+#
+# On 2026-11-28 THORChain set HALTBTCTRADING and every BTC quote answered HTTP
+# 500 {"code":3, "message":"failed to simulate swap: failed to simulate
+# handler: trading is halted, can't process swap: invalid request"} — a
+# grpc-gateway envelope, with no "error" key.
+
+HALTED_BODY = {
+    "code": 3,
+    "message": "failed to simulate swap: failed to simulate handler: "
+    "trading is halted, can't process swap: invalid request",
+    "details": [],
+}
+
+
+class _ErrorResp:
+    status_code = 500
+    text = json.dumps(HALTED_BODY)
+
+    def json(self) -> dict[str, object]:
+        return HALTED_BODY
+
+
+def test_a_halted_quote_raises_trading_halted():
+    client = ThorchainClient("https://node.example.com")
+    client._session = FakeSession(_ErrorResp())
+    with pytest.raises(TradingHalted) as exc:
+        client.quote_swap("BTC.BTC", "ETH.ETH", 10_000_000)
+    # The grpc-gateway envelope's own message, not the JSON around it: this
+    # is what a user reads when a swap is aborted.
+    assert str(exc.value) == HALTED_BODY["message"]
+
+
+def test_trading_halted_is_still_a_thorchain_error():
+    # swap.py and the backend fallback catch ThorchainError; a halt must keep
+    # reaching them.
+    assert issubclass(TradingHalted, ThorchainError)
+
+
+def test_a_halt_in_the_error_field_is_recognised_too():
+    with pytest.raises(TradingHalted):
+        parse_quote({"error": "trading is halted, can't process swap"})
+
+
+def test_other_quote_errors_are_not_called_a_halt():
+    with pytest.raises(ThorchainError) as exc:
+        parse_quote({"error": "swap too small; recommended minimum: 7761"})
+    assert not isinstance(exc.value, TradingHalted)
 
 
 # --- liquidity-provider parsing (for the `balance` LP report) ----------------

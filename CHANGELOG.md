@@ -164,7 +164,9 @@ automatically from git tags (PEP 440 / SemVer).
 - **A service that says it is down is no longer reported as "rate-limited".**
   When a server answers that it is unavailable and says why (such as
   Chainflip's quote API, down for maintenance since its November 2026
-  exploit), the warning and the error now show that reason.
+  exploit), the warning and the error now show that reason. A refused
+  THORChain or Maya quote (such as during a trading halt) is shown as the
+  node's sentence instead of raw JSON.
 
 - **A BTC transaction could go out at a near-zero fee and stay unconfirmed.**
   The fee rate came from one explorer, and Blockstream has been seen

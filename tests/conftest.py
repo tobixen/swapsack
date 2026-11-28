@@ -47,7 +47,8 @@ def pytest_collection_modifyitems(
 def pytest_runtest_call(item: pytest.Item):
     """Skip, not fail, a ``network`` test whose service says it is down.
 
-    A :class:`~swapsack.net.ServiceUnavailable` is the remote stating an outage
+    A :class:`~swapsack.net.ServiceUnavailable` (or THORChain/Maya's
+    :class:`~swapsack.thorchain.TradingHalted`) is the remote stating an outage
     (Chainflip's safe mode after the 2026-11-21 exploit kept the scheduled job
     red): nothing this repo can fix, and a red job that is always red hides
     the failure that is ours. The skip carries the server's reason, so the
@@ -58,10 +59,11 @@ def pytest_runtest_call(item: pytest.Item):
     run for that release.
     """
     from swapsack.net import ServiceUnavailable
+    from swapsack.thorchain import TradingHalted
 
     try:
         return (yield)
-    except ServiceUnavailable as exc:
+    except (ServiceUnavailable, TradingHalted) as exc:
         if not item.get_closest_marker("network"):
             raise
         pytest.skip(f"service down: {exc}")
