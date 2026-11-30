@@ -4233,11 +4233,13 @@ def cmd_status(args: argparse.Namespace) -> int:
 
         backends = [get_backend(args.backend)]
     status: dict[str, object] = {}
+    unreachable: set[str] = set()
     for backend in backends:
         try:
             with backend.client as thor:
                 status = thor.tx_status(args.txid)
         except HTTP_ERRORS:
+            unreachable.add(backend.name)
             continue
         # A node returns `tx` only for a hash it knows. The stage's `started`
         # flag is not a substitute: both THORChain and Maya drop it once the
@@ -4253,9 +4255,47 @@ def cmd_status(args: argparse.Namespace) -> int:
             print(f"backend: {backend.name}")
             print(json.dumps(status, indent=2))
             return 0
-    # Not observed on any backend. The bare "started": false body is the correct
-    # answer but reads like a broken command, so say what it actually means —
-    # the common case is a hash that was never a swap at all.
+    # Not observed on any backend. It may still be a transaction ON one of
+    # them — a RUNE/CACAO MsgDeposit that failed in its block is never
+    # observed, and "not a swap inbound at all" would hide that it cost a fee.
+    for backend in backends:
+        if backend.name in unreachable:
+            continue  # already failed above; do not wait out its retries again
+        try:
+            with backend.client as thor:
+                native = thor.native_tx(args.txid)
+        except (*HTTP_ERRORS, ValueError) as exc:
+            print(
+                f"note: could not check whether this is a {backend.name} "
+                f"transaction itself ({exc})",
+                file=sys.stderr,
+            )
+            continue
+        if native is None:
+            continue
+        height = native.get("height", "?")
+        code = native.get("code", 0)
+        log = native.get("raw_log") or "no log given"
+        print(f"backend: {backend.name}")
+        print(json.dumps({"height": height, "code": code, "raw_log": log}, indent=2))
+        if code:
+            print(
+                f"// a native {backend.name} transaction that FAILED in block "
+                f"{height} (code {code}): {log} — the network fee was charged, "
+                "nothing else happened.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"// a native {backend.name} transaction, included in block "
+                f"{height}; it succeeded. It is not a vault inbound, so there "
+                "are no swap stages to track.",
+                file=sys.stderr,
+            )
+        return 0
+    # The bare "started": false body is the correct answer but reads like a
+    # broken command, so say what it actually means — the common case is a
+    # hash that was never a swap at all.
     names = "/".join(b.name for b in backends)
     print(json.dumps(status, indent=2))
     print(

@@ -271,6 +271,42 @@ def test_tx_status_queries_without_0x_prefix(monkeypatch):
     assert session.gets == ["https://node.example/mayachain/tx/status/3a8927cc190f91d9"]
 
 
+class _NativeResp:
+    def __init__(self, status_code, payload):
+        self.status_code = status_code
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+    def json(self) -> dict[str, object]:
+        return self._payload
+
+
+def test_native_tx_returns_the_block_result():
+    # A MsgDeposit that failed in its block is never "observed", so tx/status
+    # cannot tell it from a hash nobody knows; the cosmos tx query can.
+    client = ThorchainClient("https://node.example", path_prefix="thorchain")
+    result = {"height": "28899638", "code": 99, "raw_log": "paused LP actions"}
+    client._session = session = FakeSession(_NativeResp(200, {"tx_response": result}))
+    assert client.native_tx("0xabcd") == result
+    assert session.gets == ["https://node.example/cosmos/tx/v1beta1/txs/ABCD"]
+
+
+def test_native_tx_is_none_for_a_hash_the_chain_does_not_have():
+    client = ThorchainClient("https://node.example", path_prefix="mayachain")
+    client._session = FakeSession(_NativeResp(404, {"code": 5, "message": "not found"}))
+    assert client.native_tx("ab" * 32) is None
+
+
+def test_native_tx_refuses_a_body_that_is_not_an_object():
+    client = ThorchainClient("https://node.example", path_prefix="thorchain")
+    client._session = FakeSession(_NativeResp(200, ["not", "an", "object"]))
+    with pytest.raises(ValueError):
+        client.native_tx("ab" * 32)
+
+
 # --- trading halts -------------------------------------------------------------
 #
 # On 2026-11-28 THORChain set HALTBTCTRADING and every BTC quote answered HTTP

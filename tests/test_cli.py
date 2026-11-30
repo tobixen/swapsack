@@ -2875,9 +2875,10 @@ def test_btc_send_fee_line_shows_eur(monkeypatch, capsys, fake_feed):
 
 
 class _StubBackend:
-    def __init__(self, name, body):
+    def __init__(self, name, body, native=None):
         self.name = name
         self._body = body
+        self._native = native
         self.client = self
 
     def __enter__(self):
@@ -2891,6 +2892,9 @@ class _StubBackend:
 
     def tx_status(self, txid):
         return self._body
+
+    def native_tx(self, txid):
+        return self._native
 
 
 NOT_OBSERVED = {"stages": {"inbound_observed": {"started": False, "completed": False}}}
@@ -2971,6 +2975,121 @@ def test_status_explains_an_unobserved_txid(
     assert "send" in combined.lower()
     # The machine-readable body is still there for scripts.
     assert '"stages"' in captured.out
+
+
+def test_status_says_a_native_tx_failed_in_its_block(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip
+):
+    """2026-11-30: a RUNE withdraw trigger failed with code 99 while THORChain
+    had LP actions paused. `status` called it "not observed … not a swap
+    inbound at all", which hid that it was on-chain, failed, and cost a fee."""
+    import swapsack.cli as cli
+
+    failed = {
+        "height": "28899638",
+        "code": 99,
+        "raw_log": "unable to withdraw liquidity while chain is halted or "
+        "paused LP actions: internal error",
+    }
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [
+            _StubBackend("thorchain", NOT_OBSERVED, native=failed),
+            _StubBackend("maya", NOT_OBSERVED),
+        ],
+    )
+    args = build_parser().parse_args(["status", "AB" * 32])
+    assert cli.cmd_status(args) == 0
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "backend: thorchain" in captured.out
+    assert "FAILED" in combined and "28899638" in combined
+    assert "code 99" in combined and "paused LP actions" in combined
+    assert "fee" in combined
+    assert "not observed" not in combined.lower()
+    # The answer is on stdout too, machine-readable, not only in the stderr
+    # sentence: `status H 2>/dev/null` must not look like a success.
+    body = json.loads(captured.out.split("\n", 1)[1])
+    assert body["code"] == 99 and body["height"] == "28899638"
+    assert "paused LP actions" in body["raw_log"]
+
+
+def test_status_does_not_print_none_for_a_missing_log(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip
+):
+    import swapsack.cli as cli
+
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [
+            _StubBackend("thorchain", NOT_OBSERVED, native={"height": "1", "code": 5})
+        ],
+    )
+    args = build_parser().parse_args(["status", "AB" * 32])
+    assert cli.cmd_status(args) == 0
+    assert "None" not in capsys.readouterr().err
+
+
+def test_status_says_when_the_native_lookup_could_not_be_made(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip
+):
+    import niquests
+
+    import swapsack.cli as cli
+
+    class Unreachable(_StubBackend):
+        def native_tx(self, txid):
+            raise niquests.exceptions.ConnectionError("node gone")
+
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [Unreachable("thorchain", NOT_OBSERVED)],
+    )
+    args = build_parser().parse_args(["status", "AB" * 32])
+    assert cli.cmd_status(args) == 0
+    err = capsys.readouterr().err
+    assert "not observed" in err.lower()
+    assert "could not check" in err and "thorchain" in err
+
+
+def test_status_does_not_ask_a_dead_node_twice(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip
+):
+    import niquests
+
+    import swapsack.cli as cli
+
+    class Dead(_StubBackend):
+        def tx_status(self, txid):
+            raise niquests.exceptions.ConnectionError("node gone")
+
+        def native_tx(self, txid):
+            pytest.fail("asked the dead node again")
+
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [Dead("thorchain", NOT_OBSERVED)],
+    )
+    args = build_parser().parse_args(["status", "AB" * 32])
+    assert cli.cmd_status(args) == 0
+
+
+def test_status_says_a_native_tx_succeeded_without_a_swap_to_track(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip
+):
+    import swapsack.cli as cli
+
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [
+            _StubBackend("maya", NOT_OBSERVED, native={"height": "123", "code": 0}),
+        ],
+    )
+    args = build_parser().parse_args(["status", "AB" * 32])
+    assert cli.cmd_status(args) == 0
+    combined = "".join(capsys.readouterr())
+    assert "backend: maya" in combined
+    assert "succeeded" in combined and "123" in combined
 
 
 def test_status_reports_the_backend_that_observed_it(

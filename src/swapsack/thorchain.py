@@ -458,6 +458,28 @@ class ThorchainClient(FailoverHttpClient):
         resp.raise_for_status()
         return resp.json()
 
+    def native_tx(self, txid: str) -> dict[str, Any] | None:
+        """The block result of a tx on this network itself, or None if unknown.
+
+        A native MsgDeposit/MsgSend that failed in its block is never
+        "observed", so ``tx_status`` cannot tell it from a hash nobody has; the
+        cosmos tx query returns its ``code`` and ``raw_log``. A 404 means
+        "not in this endpoint's tx index", and ends the lookup: the failover
+        client moves on only for a transport failure or a throttle.
+        """
+        resp = self._get_with_fallback(
+            f"cosmos/tx/v1beta1/txs/{normalize_txid(txid).upper()}",
+            headers=self._headers,
+        )
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        body = resp.json()
+        result = body.get("tx_response") if isinstance(body, dict) else None
+        if not isinstance(result, dict):
+            raise ValueError(f"unexpected tx query answer: {body!r:.200}")
+        return result
+
     def liquidity_provider(self, pool: str, address: str) -> LiquidityPosition | None:
         """``address``'s LP position in ``pool``, or ``None`` if it has none.
 

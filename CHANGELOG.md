@@ -186,6 +186,11 @@ automatically from git tags (PEP 440 / SemVer).
   looked impossible. The abort now lists every backend's reason, with the
   same advice (`--stream-interval`, `--tolerance-bps`) a single backend gives.
 
+- **`status` says when a RUNE or CACAO transaction failed.** A failed
+  withdraw trigger was reported as "not observed … not a swap inbound at
+  all". `status` now finds the transaction on THORChain or Maya itself and
+  says it failed, in which block, why, and that the fee was charged.
+
 - **A service that says it is down is no longer reported as "rate-limited".**
   When a server answers that it is unavailable and says why (such as
   Chainflip's quote API, down for maintenance since its November 2026
