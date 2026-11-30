@@ -137,10 +137,10 @@ def test_broadcast_returns_computed_txid_on_success(monkeypatch):
         return b""  # SendResponse { errorCode: 0 } — proto3 omits zeros
 
     monkeypatch.setattr(a, "_unary", fake_unary)
-    tx_id = a.broadcast([REAL_V4_TX.hex()])
-    assert tx_id == REAL_TXID  # v4 txid = double-SHA256, byte-reversed
+    tx_id = a.broadcast([REAL_V5_TX.hex()])
+    assert tx_id == REAL_TXID  # v5 txid = ZIP-244 tree hash
     assert sent["method"] == "SendTransaction"
-    assert sent["request"].endswith(REAL_V4_TX)
+    assert sent["request"].endswith(REAL_V5_TX)
 
 
 def test_broadcast_raises_on_node_rejection(monkeypatch):
@@ -150,7 +150,7 @@ def test_broadcast_raises_on_node_rejection(monkeypatch):
     reply = _uint64(1, 16) + _string(2, "tx-expired")  # SendResponse error
     monkeypatch.setattr(a, "_unary", lambda m, r: reply)
     with pytest.raises(RuntimeError, match="tx-expired"):
-        a.broadcast([REAL_V4_TX.hex()])
+        a.broadcast([REAL_V5_TX.hex()])
 
 
 def test_decode_utxos_reply_reverses_txid():
@@ -175,11 +175,8 @@ def test_decode_utxos_reply_reverses_txid():
 def test_build_and_verify_send_full_offline_loop(monkeypatch):
     # scan -> select (ZIP-317) -> build -> gate -> sign -> reparse -> verify,
     # entirely offline (tip + branch id pinned to the real-fixture values).
-    from coincurve import PublicKey
 
     from swapsack.chains.coins import Utxo
-    from swapsack.chains.zcash_tx import parse_v4 as zparse
-    from swapsack.chains.zcash_tx import sighash_zip243
 
     a = ZecAdapter()
     monkeypatch.setattr(a, "latest_height", lambda: 3_407_167)
@@ -203,27 +200,20 @@ def test_build_and_verify_send_full_offline_loop(monkeypatch):
     assert prepared.problems == []
     assert prepared.built.fee == 10_000  # 2-in 2-out ZIP-317 grace fee
     assert prepared.built.tx.expiry_height == 3_407_167 + 40
+    assert prepared.built.tx.branch_id == REAL_BRANCH_ID  # live, not hardcoded
     # value conserved: inputs = recipient + change + fee
     assert sum(o.value for o in prepared.built.outputs) + prepared.built.fee == 240_000
 
     (raw_hex,) = a.sign(prepared.built)
-    reparsed = zparse(bytes.fromhex(raw_hex))
-    for i, (script_code, value) in enumerate(prepared.built.spent):
-        s = reparsed.inputs[i].script_sig
-        der, pub = s[1 : s[0]], s[s[0] + 2 :]
-        digest = sighash_zip243(reparsed, i, script_code, value, REAL_BRANCH_ID)
-        assert PublicKey(pub).verify(der, digest, hasher=None)
+    _assert_signatures_verify(bytes.fromhex(raw_hex), prepared.built.spent)
 
 
 def test_build_and_verify_send_to_t3_p2sh_recipient(monkeypatch):
     # A send to a t3 (P2SH) address — e.g. an exchange deposit — must build,
     # gate and sign like any t1 send; regression for the raw-ValueError crash
     # when address_to_script only knew P2PKH.
-    from coincurve import PublicKey
 
     from swapsack.chains.coins import Utxo
-    from swapsack.chains.zcash_tx import parse_v4 as zparse
-    from swapsack.chains.zcash_tx import sighash_zip243
 
     a = ZecAdapter()
     monkeypatch.setattr(a, "latest_height", lambda: 3_407_167)
@@ -249,12 +239,7 @@ def test_build_and_verify_send_to_t3_p2sh_recipient(monkeypatch):
     assert any(o.address == t3 and o.value == 200_000 for o in payee)
 
     (raw_hex,) = a.sign(prepared.built)
-    reparsed = zparse(bytes.fromhex(raw_hex))
-    for i, (script_code, value) in enumerate(prepared.built.spent):
-        s = reparsed.inputs[i].script_sig
-        der, pub = s[1 : s[0]], s[s[0] + 2 :]
-        digest = sighash_zip243(reparsed, i, script_code, value, REAL_BRANCH_ID)
-        assert PublicKey(pub).verify(der, digest, hasher=None)
+    _assert_signatures_verify(bytes.fromhex(raw_hex), prepared.built.spent)
 
 
 def test_build_and_verify_sweep_spends_everything(monkeypatch):
@@ -345,60 +330,112 @@ def test_live_lightwalletd_roundtrip():
     assert fresh.confirmed == 0
 
 
-# --- Phase 2: v4 transparent tx build / ZIP-243 sighash / sign ---------------
+# --- Phase 2: v5 transparent tx build / ZIP-244 sighash / sign ---------------
 #
-# The anchor below is a REAL mainnet transaction (txid 0af3caa3…2d6c78, block
-# ~3407167, 2026-07-10, fetched via lightwalletd) plus the scriptPubKey/value
-# of the output it spends, and the consensus branch id lightwalletd reported
-# at that time (0x5437f330). Verifying the tx's own embedded ECDSA signature
-# against OUR ZIP-243 digest proves the sighash implementation matches what
-# real Zcash wallets sign — not merely our own reading of the spec.
+# NU7 (branch id 0x77190ad9) rejects v4 transactions ("transaction version 4
+# not supported by the network upgrade Nu7"), so the builder emits v5 (ZIP-225).
+# The anchor below is a REAL mainnet v5 transaction mined after NU7 (txid
+# 86b61c67…3a5b15, block 3628991, 2026-11-30, fetched via lightwalletd): a Maya
+# vault outbound with two P2PKH inputs and an OP_RETURN memo, plus the
+# scriptPubKey/value of each output it spends. Its txid must match OUR ZIP-244
+# tree hash, and both embedded ECDSA signatures must verify against OUR ZIP-244
+# digest — which commits to every input's amount and script, so this proves the
+# sighash matches what real Zcash wallets sign, not merely our reading of it.
 
-REAL_V4_TX = bytes.fromhex(
-    "0400008085202f8901505a941c5934a1ddf5337fc11e8ab0df72ea258c091343d873"
-    "92dc18c4035386010000006b483045022100f64ddb84275501a6f517d5dac338ffed"
-    "e986fb5e8ce8f2d88aef2ad5802da70002203c3d590766cf485a8dea7374a4aa1bc2"
-    "6c85f08c130c6abc8eb75a0c3738609a01210294e95e927508f6a6cde79a068358b9"
-    "0b10a1c6bf9d3a61f0e711c945efa3bd59ffffffff0240420f00000000001976a914"
-    "e6d7c5deebc177fafd724e65bd1fa2c826245aef88ace4131500000000001976a914"
-    "3baf2c65ae0c9171d40b988df1459ebee092224b88ac000000000000000000000000"
-    "00000000000000"
+REAL_V5_TX = bytes.fromhex(
+    "050000800a27a726d90a197700000000d75f370002348d335778563003488c4a5975"
+    "403ace16c316e1800b82f3a280de0ac055c83c000000006a47304402204be0d42144"
+    "b83f5d7e94a28ad83ea3c5ff0e6c4916d4b26ac58c1ad4b006ef1002203f8b664ca3"
+    "9c3d87056f4444d92447148afa75e9e1798d27fb9d5fe395abe674012102ffca25d5"
+    "b248ad446cbfcd93a24902d04dc9afeb170c0f36c3524e8ee700d12effffffff4169"
+    "d6dfd584eb13f53ad5153dc07d93ab0636870f70183f19728754515d3be201000000"
+    "6b48304502210098b7ed997125bfd93fd662da448d009539ff813e4a0853b5880804"
+    "ed649d40a40220582e9f39c6441b88a0346b62c91fb9c638c97b9289d701e2748eb3"
+    "3000f1d986012102ffca25d5b248ad446cbfcd93a24902d04dc9afeb170c0f36c352"
+    "4e8ee700d12effffffff0326563b00000000001976a91449f7f0cddea3b6a62af89f"
+    "727f78a4ec0d03379c88ac88a4f5c7170000001976a91496745079a47ad76ec61038"
+    "ebee01e5aed5fbd52d88ac0000000000000000466a444f55543a4142413143444144"
+    "3346313837453742383543353235443535383636353935443232463531414145373634"
+    "393344363046383544414641333137414141463737000000"
 )
 REAL_PREVOUT_SCRIPT = bytes.fromhex(
-    "76a9143baf2c65ae0c9171d40b988df1459ebee092224b88ac"
+    "76a91496745079a47ad76ec61038ebee01e5aed5fbd52d88ac"
 )
-REAL_PREVOUT_VALUE = 2393379
-REAL_BRANCH_ID = 0x5437F330
-REAL_TXID = "0af3caa3893272b4f0f6365508fbde4012d76359784fc42248d8944c352d6c78"
+REAL_SPENT = [(REAL_PREVOUT_SCRIPT, 900_000), (REAL_PREVOUT_SCRIPT, 102_142_025_910)]
+REAL_BRANCH_ID = 0x77190AD9  # NU7
+REAL_TXID = "86b61c67f47be675f88fe4cc8aa3f57bc3898afb47b9fe059dd65f6bab3a5b15"
+
+
+def _assert_signatures_verify(raw: bytes, spent: list[tuple[bytes, int]]) -> None:
+    """Every input's embedded signature verifies against our ZIP-244 digest."""
+    from coincurve import PublicKey
+
+    from swapsack.chains.zcash_tx import parse_v5, sighash_zip244
+
+    tx = parse_v5(raw)
+    for i in range(len(tx.inputs)):
+        s = tx.inputs[i].script_sig
+        der, hashtype, pub = s[1 : s[0]], s[s[0]], s[s[0] + 2 :]
+        assert hashtype == 0x01  # SIGHASH_ALL
+        digest = sighash_zip244(tx, i, spent)
+        assert PublicKey(pub).verify(der, digest, hasher=None)
 
 
 def test_real_mainnet_tx_roundtrips_byte_identically():
-    from swapsack.chains.zcash_tx import parse_v4, serialize_v4, txid
+    from swapsack.chains.zcash_tx import parse_v5, serialize_v5
 
-    tx = parse_v4(REAL_V4_TX)
-    assert serialize_v4(tx) == REAL_V4_TX
-    assert txid(REAL_V4_TX) == REAL_TXID
-    assert len(tx.inputs) == 1 and len(tx.outputs) == 2
+    tx = parse_v5(REAL_V5_TX)
+    assert serialize_v5(tx) == REAL_V5_TX
+    assert tx.branch_id == REAL_BRANCH_ID
+    assert len(tx.inputs) == 2 and len(tx.outputs) == 3
 
 
-def test_zip243_sighash_verifies_a_real_mainnet_signature():
-    from coincurve import PublicKey
+def test_zip244_txid_matches_a_real_mainnet_tx():
+    # A v5 txid is the ZIP-244 tree hash, not double-SHA256 of the bytes.
+    from swapsack.chains.zcash_tx import txid
 
-    from swapsack.chains.zcash_tx import parse_v4, sighash_zip243
+    assert txid(REAL_V5_TX) == REAL_TXID
 
-    tx = parse_v4(REAL_V4_TX)
-    script_sig = tx.inputs[0].script_sig
-    sig_len = script_sig[0]
-    der, hashtype = script_sig[1:sig_len], script_sig[sig_len]
-    pubkey = script_sig[sig_len + 2 :]
-    assert hashtype == 0x01  # SIGHASH_ALL
-    digest = sighash_zip243(
-        tx, 0, REAL_PREVOUT_SCRIPT, REAL_PREVOUT_VALUE, REAL_BRANCH_ID
-    )
-    assert PublicKey(pubkey).verify(der, digest, hasher=None)
-    # The digest is branch-bound: a wrong/stale branch id must NOT verify.
-    wrong = sighash_zip243(tx, 0, REAL_PREVOUT_SCRIPT, REAL_PREVOUT_VALUE, 0xC2D6D0B4)
-    assert not PublicKey(pubkey).verify(der, wrong, hasher=None)
+
+def test_zip244_sighash_verifies_a_real_mainnet_signature():
+    import dataclasses
+
+    from swapsack.chains.zcash_tx import parse_v5, serialize_v5
+
+    _assert_signatures_verify(REAL_V5_TX, REAL_SPENT)
+    # The digest commits to the branch id and to every input's amount: a stale
+    # branch, or a wrong amount on the OTHER input, must not verify.
+    stale = dataclasses.replace(parse_v5(REAL_V5_TX), branch_id=0xC8E71055)
+    with pytest.raises(AssertionError):
+        _assert_signatures_verify(serialize_v5(stale), REAL_SPENT)
+    wrong_amount = [REAL_SPENT[0], (REAL_PREVOUT_SCRIPT, 1)]
+    with pytest.raises(AssertionError):
+        _assert_signatures_verify(REAL_V5_TX, wrong_amount)
+
+
+def test_parse_v5_rejects_a_v4_tx():
+    from swapsack.chains.zcash_tx import ZcashTxError, parse_v5
+
+    v4 = bytes.fromhex("0400008085202f89") + REAL_V5_TX[20:]
+    with pytest.raises(ZcashTxError, match="not a v5"):
+        parse_v5(v4)
+
+
+def test_parse_v5_rejects_shielded_components():
+    from swapsack.chains.zcash_tx import ZcashTxError, parse_v5
+
+    with pytest.raises(ZcashTxError, match="shielded"):
+        parse_v5(REAL_V5_TX[:-1] + b"\x01")
+
+
+@pytest.mark.parametrize("cut", [10, 20, 21, 60, 100, 300, len(REAL_V5_TX) - 1])
+def test_parse_v5_reports_a_truncated_tx_as_truncated(cut):
+    # Not an IndexError, and not "shielded components": a cut anywhere — in
+    # the header, at a count, inside a script or a value — says what it is.
+    from swapsack.chains.zcash_tx import ZcashTxError, parse_v5
+
+    with pytest.raises(ZcashTxError, match="truncated"):
+        parse_v5(REAL_V5_TX[:cut])
 
 
 def test_address_script_roundtrip_and_prefix_check():
@@ -444,39 +481,31 @@ def test_build_sign_own_tx_and_verify_roundtrip():
     # Build a 2-in 2-out spend from the test mnemonic's own addresses, sign it,
     # re-parse the raw bytes and check both signatures against freshly computed
     # digests — the full offline loop our send path performs.
-    from coincurve import PublicKey
-
     from swapsack.chains.p2pkh import derive_p2pkh_key
     from swapsack.chains.zcash_tx import (
         TxIn,
         TxOut,
-        TxV4,
+        TxV5,
         address_to_script,
-        parse_v4,
-        serialize_v4,
-        sighash_zip243,
+        serialize_v5,
         sign_transparent,
     )
 
     paths = ["m/44'/133'/0'/0/0", "m/44'/133'/0'/0/1"]
     keys = [derive_p2pkh_key(TEST_MNEMONIC, p) for p in paths]
     scripts = [address_to_script(GOLDEN[p]) for p in paths]
-    tx = TxV4(
+    tx = TxV5(
         inputs=(TxIn(b"\xaa" * 32, 1), TxIn(b"\xbb" * 32, 0)),
         outputs=(
             TxOut(150_000, address_to_script("t1evBud5G5F4HFUPRBpt7sz5s66PeVUYBur")),
             TxOut(139_000, scripts[0]),  # change back to us
         ),
-        expiry_height=3_500_000,
+        branch_id=REAL_BRANCH_ID,
+        expiry_height=3_700_000,
     )
     spent = [(scripts[0], 200_000), (scripts[1], 100_000)]
-    signed = sign_transparent(tx, spent, [k.private_byte for k in keys], REAL_BRANCH_ID)
-    reparsed = parse_v4(serialize_v4(signed))
-    for i, (script_code, value) in enumerate(spent):
-        s = reparsed.inputs[i].script_sig
-        der, pub = s[1 : s[0]], s[s[0] + 2 :]
-        digest = sighash_zip243(reparsed, i, script_code, value, REAL_BRANCH_ID)
-        assert PublicKey(pub).verify(der, digest, hasher=None)
+    signed = sign_transparent(tx, spent, [k.private_byte for k in keys])
+    _assert_signatures_verify(serialize_v5(signed), spent)
 
 
 def test_sign_refuses_non_p2pkh_input():
@@ -484,15 +513,19 @@ def test_sign_refuses_non_p2pkh_input():
     from swapsack.chains.zcash_tx import (
         TxIn,
         TxOut,
-        TxV4,
+        TxV5,
         ZcashTxError,
         sign_transparent,
     )
 
     key = derive_p2pkh_key(TEST_MNEMONIC, "m/44'/133'/0'/0/0")
-    tx = TxV4(inputs=(TxIn(b"\xaa" * 32, 0),), outputs=(TxOut(1000, b"\x51"),))
+    tx = TxV5(
+        inputs=(TxIn(b"\xaa" * 32, 0),),
+        outputs=(TxOut(1000, b"\x51"),),
+        branch_id=REAL_BRANCH_ID,
+    )
     with pytest.raises(ZcashTxError, match="non-P2PKH"):
-        sign_transparent(tx, [(b"\x51", 2000)], [key.private_byte], REAL_BRANCH_ID)
+        sign_transparent(tx, [(b"\x51", 2000)], [key.private_byte])
 
 
 # --- Phase 3: swap-from / LP deposits (vault + OP_RETURN memo) ----------------
@@ -502,11 +535,8 @@ def test_built_deposit_carries_memo_and_signs(monkeypatch):
     # The swap-from/LP shape: vault output + OP_RETURN memo + change, priced
     # with the memo's ZIP-317 actions, gated by verify_btc_swap, signed and
     # re-verified from the serialized bytes.
-    from coincurve import PublicKey
 
     from swapsack.chains.coins import Utxo
-    from swapsack.chains.zcash_tx import parse_v4 as zparse
-    from swapsack.chains.zcash_tx import sighash_zip243
 
     a = ZecAdapter()
     monkeypatch.setattr(a, "latest_height", lambda: 3_407_167)
@@ -534,14 +564,8 @@ def test_built_deposit_carries_memo_and_signs(monkeypatch):
     assert prepared.built.fee == 20_000
 
     (raw_hex,) = a.sign(prepared.built)
-    assert memo.encode().hex() in raw_hex  # the raw v4 tx carries the memo
-    reparsed = zparse(bytes.fromhex(raw_hex))
-    s = reparsed.inputs[0].script_sig
-    der, pub = s[1 : s[0]], s[s[0] + 2 :]
-    digest = sighash_zip243(
-        reparsed, 0, prepared.built.spent[0][0], 500_000, REAL_BRANCH_ID
-    )
-    assert PublicKey(pub).verify(der, digest, hasher=None)
+    assert memo.encode().hex() in raw_hex  # the raw v5 tx carries the memo
+    _assert_signatures_verify(bytes.fromhex(raw_hex), prepared.built.spent)
 
 
 def test_zec_send_change_returns_to_the_wallets_change_address(monkeypatch):

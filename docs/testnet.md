@@ -44,7 +44,7 @@ Dash and Zcash have no faucet-plus-explorer testnet path (see `docs/dash.md` /
   (optional: `SWAPSACK_ZEC_RECIPIENT`, `SWAPSACK_ZEC_LWD`). The ZIP-317 sweep
   fee is 10,000 zat (≈ €0.05 at a €455 ZEC). Fund the `m/44'/133'/0'/0/0`
   (`t1…`) address.
-  This is the one place the bespoke v4/ZIP-243 signer meets a real validator.
+  This is the one place the bespoke v5/ZIP-244 signer meets a real validator.
 
 Both self-sweep like the BTC test: the coins moved are real but stay in the
 wallet. `swapsack address` prints the addresses a seed derives. Prefer a

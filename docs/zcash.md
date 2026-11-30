@@ -2,10 +2,11 @@
 
 Status: **all phases (0–3) are DONE** (2026-07-11): destination, Hold +
 Balance, send/sweep, swap-**from** and single-sided LP (THORChain or Maya,
-pairing with RUNE or CACAO) — the spend side via a bespoke v4/ZIP-243 signer (`chains/zcash_tx.py`,
+pairing with RUNE or CACAO) — the spend side via a bespoke v5/ZIP-244 signer (`chains/zcash_tx.py`,
 see below; bitcoinlib cannot sign Zcash). Everything network rides
 **lightwalletd** (gRPC, default `zec.rocks`, override `--zec-lwd` /
-`$SWAPSACK_ZEC_LWD`). A single-sided LP add was proven on mainnet on 2026-10-25 (THORChain and Maya);
+`$SWAPSACK_ZEC_LWD`). A single-sided LP add was proven on mainnet on 2026-10-25 (THORChain and Maya),
+with the v4 signer NU7 has since retired — no v5 transaction has gone out yet;
 every other spend path ships **unproven on mainnet** (no
 Zcash testnet path; an opt-in mainnet self-sweep test exists — see
 `docs/testnet.md`) — test with a tiny amount first. This note records the
@@ -21,7 +22,8 @@ legacy-UTXO issues.
   so mind the slip). `--backend auto` quotes both and takes the better swap
   price; LP defaults to `--backend thorchain`, `--backend maya` pairs with
   CACAO instead. **A single-sided add was proven on mainnet on 2026-10-25, on
-  both networks** (including the `tex1…` vault on THORChain); swap-from and
+  both networks** (including the `tex1…` vault on THORChain), with the v4
+  signer NU7 has since retired; no v5 transaction has gone out yet. Swap-from and
   the withdraw are still unproven.
 - **THORChain's ZEC vault is a ZIP-320 TEX address** (`tex1…`: bech32m over
   a P2PKH hash, "accept funds from transparent inputs only"). The builder
@@ -56,8 +58,9 @@ t-addr) spends:
 - Since **Overwinter/Sapling** (2018) and **NU5** (2022), Zcash transactions use
   a distinct format — an `fOverwintered` header flag, an `nVersionGroupId`, an
   `nExpiryHeight`, a `nConsensusBranchId`, and (Sapling+) a `valueBalance` and
-  shielded bundles. Transaction versions are **v4** (Sapling, ZIP-243 sighash)
-  and **v5** (NU5, ZIP-225 sighash), not Bitcoin's v1/v2.
+  shielded bundles. Transaction versions are **v4** (Sapling, ZIP-243 sighash),
+  **v5** (NU5, ZIP-225 format, ZIP-244 txid and sighash) and, since NU7,
+  **v6**, not Bitcoin's v1/v2. NU7 no longer accepts v4.
 - The **signature hash is not Bitcoin's**. ZIP-143/243/225 bind the sighash to
   the consensus branch ID of the active network upgrade, with a
   BIP143-like-but-different preimage. bitcoinlib produces a Bitcoin sighash, so
@@ -110,19 +113,23 @@ sighash wrong yields a tx that is either rejected or — worse — malleable.
   test mnemonic's 0/0 address has real 2018-era on-chain history, giving the
   scan an opt-in live guard (`pytest -m network`).
 - **Phase 2 — Send / Sweep. DONE.** The bespoke signer landed as
-  `chains/zcash_tx.py`: **v4 (Sapling-format) transparent-only** transactions
-  with the **ZIP-243** sighash (BLAKE2b-256, personalization bound to the
-  consensus branch id) and coincurve ECDSA. Design points:
-  - **v4, not v5**: simpler (no ZIP-244 txid tree) and still consensus-valid —
-    recent mainnet blocks carry v4 transparent txs, which is where the test
-    anchor comes from. Revisit only if v4 is ever deprecated.
+  `chains/zcash_tx.py`: **v5 (ZIP-225) transparent-only** transactions
+  with the **ZIP-244** txid and sighash (trees of BLAKE2b-256 digests, the
+  root's personalization bound to the consensus branch id) and coincurve ECDSA. Design points:
+  - **v5, not v4 or v6**: the signer was first written for v4/ZIP-243
+    (simpler, no txid tree), but NU7 (branch id `0x77190ad9`) rejects v4:
+    `transaction version 4 not supported by the network upgrade Nu7`. v5
+    transparent txs are still mined after NU7, which is where the test anchor
+    comes from; v6 brings nothing a transparent spend needs.
   - **The branch id is fetched live** from lightwalletd (`GetLightdInfo`),
     never hardcoded — a stale id after a network upgrade would silently
     invalidate every signature (it is baked into the sighash
     personalization). A test pins that a wrong branch id fails verification.
-  - **Correctness is anchored to a real mainnet tx** (txid `0af3caa3…2d6c78`):
-    it round-trips byte-identically through the parser/serializer, and its
-    embedded ECDSA signature verifies against *our* ZIP-243 digest — proving
+  - **Correctness is anchored to a real mainnet tx** mined after NU7 (txid
+    `86b61c67…3a5b15`, two inputs and an OP_RETURN): it round-trips
+    byte-identically through the parser/serializer, its txid equals *our*
+    ZIP-244 tree hash, and both embedded ECDSA signatures verify against *our*
+    ZIP-244 digest, which commits to every input's amount and script — proving
     the implementation matches what real Zcash wallets sign, not merely our
     reading of the spec.
   - **Fees are ZIP-317** (`coins.zip317_fee`: 5000 zat × max(2, inputs,
@@ -135,7 +142,7 @@ sighash wrong yields a tx that is either rejected or — worse — malleable.
     the node's mempool acceptance). Opt-in mainnet self-sweep test:
     `SWAPSACK_ZEC_MNEMONIC`, see `docs/testnet.md`.
 - **Phase 3 — From (swap source) + Liq. DONE.** The Phase-2 builder grew the
-  OP_RETURN memo output (v4 transparent txs carry them exactly like Bitcoin;
+  OP_RETURN memo output (v5 transparent txs carry them exactly like Bitcoin;
   the shared 80-byte cap matches zcashd's relay default), and the ZIP-317 fee
   now counts the memo's bytes as logical actions (an 80-byte memo ≈ 3 extra
   actions — undercounting would drop the tx below the conventional-fee floor).

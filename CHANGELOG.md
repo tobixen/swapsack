@@ -161,6 +161,13 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Fixed
 
+- **ZEC could not be spent after the NU7 network upgrade.** Every send,
+  sweep, swap, `add-liquidity` and `withdraw-liquidity` from ZEC was rejected
+  with "transaction version 4 not supported by the network upgrade Nu7".
+  ZEC transactions are now built as version 5 (ZIP-225/ZIP-244), checked
+  against a real transaction mined after NU7. No v5 transaction has been
+  broadcast by swapsack yet.
+
 - **A service that says it is down is no longer reported as "rate-limited".**
   When a server answers that it is unavailable and says why (such as
   Chainflip's quote API, down for maintenance since its November 2026

@@ -367,7 +367,7 @@ ZEC_MNEMONIC = os.environ.get("SWAPSACK_ZEC_MNEMONIC")
 )
 def test_zec_mainnet_send_broadcast():
     """Sweep the wallet's transparent ZEC UTXOs to itself: build -> verify ->
-    sign (bespoke v4/ZIP-243) -> broadcast via lightwalletd.
+    sign (bespoke v5/ZIP-244) -> broadcast via lightwalletd.
 
     Like DASH there is no funded-testnet path (see docs/zcash.md), so this runs
     on MAINNET — a self-send whose ZIP-317 fee is 10,000 zat (≈ half a cent).

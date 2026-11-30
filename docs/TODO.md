@@ -436,8 +436,9 @@ Whichever is chosen, keep the shape the UTXO adapters already established: an
 flag, so a paging limit is reported as INCOMPLETE rather than passed off as a
 complete history. Note the account model has no UTXOs, so `utxos` stays
 UTXO-only by nature — only `history` generalizes. ZEC `history` is a separate,
-harder problem: lightwalletd returns raw transactions and a post-NU5 (v5) txid
-is a ZIP-244 tree hash the wallet does not compute.
+harder problem: lightwalletd returns raw transactions, and only transparent
+v5 ones can be parsed and hashed (`zcash_tx.parse_v5`/`txid`, ZIP-244); shielded
+or v6 transactions cannot.
 
 Related: the `status <txid>` generalization above needs the same per-chain
 transaction reads, so the two are worth doing together.

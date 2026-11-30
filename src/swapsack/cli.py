@@ -1491,7 +1491,7 @@ def cmd_quote(args: argparse.Namespace) -> int:
 def cmd_swap(args: argparse.Namespace) -> int:
     chain = ASSET[args.from_].split(".", 1)[0]
     utxo = _UTXO_ADAPTERS.get(chain)  # BTC / DASH / ZEC (pools route via
-    if utxo is not None:  # _select_backend; ZEC uses the bespoke v4 signer)
+    if utxo is not None:  # _select_backend; ZEC uses the bespoke v5 signer)
         return _swap_from_utxo(args, utxo)
     evm = _EVM_ADAPTERS.get(chain)  # native coin and ERC-20 tokens
     if evm is not None:
@@ -1527,7 +1527,7 @@ def cmd_send(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    utxo = _UTXO_ADAPTERS.get(chain)  # BTC / DASH / ZEC (ZEC: v4/ZIP-243 signer)
+    utxo = _UTXO_ADAPTERS.get(chain)  # BTC / DASH / ZEC (ZEC: v5/ZIP-244 signer)
     if utxo is not None:
         return _send_utxo(args, utxo)
     evm = _EVM_ADAPTERS.get(chain)  # native coin and ERC-20 tokens
@@ -3890,8 +3890,8 @@ NO_HISTORY_GENERIC = (
 NO_HISTORY_SOURCE = {
     "ZEC": (
         "ZEC transaction history is not available. lightwalletd's address index "
-        "hands back raw transactions rather than txids, and a post-NU5 (v5) "
-        "transaction's txid is a ZIP-244 tree hash this wallet does not compute. "
+        "hands back raw transactions rather than txids, and this wallet can only "
+        "parse and hash transparent v5 ones, not shielded or v6 transactions. "
         "Unspent outputs are served directly, so `utxos --asset ZEC` still works "
         "— it just cannot show the spent ones."
     ),

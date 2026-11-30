@@ -16,7 +16,7 @@ rather than pulling in protobuf codegen; grpcio handles the transport with
 identity (de)serializers.
 
 Spending does NOT go through bitcoinlib (it cannot sign Zcash's tx format):
-the bespoke v4/ZIP-243 builder+signer lives in
+the bespoke v5/ZIP-244 builder+signer lives in
 :mod:`swapsack.chains.zcash_tx`, anchored to a real mainnet transaction in the
 tests. Fees follow ZIP-317 (action-based, see ``coins.zip317_fee``), and the
 consensus branch id is fetched live per spend — never hardcoded — because a
@@ -52,13 +52,13 @@ from swapsack.chains.p2pkh import derive_p2pkh_address, derive_p2pkh_key
 from swapsack.chains.zcash_tx import (
     TxIn,
     TxOut,
-    TxV4,
+    TxV5,
     ZcashTxError,
     address_to_script,
     canonical_address,
-    parse_v4,
+    parse_v5,
     script_to_address,
-    serialize_v4,
+    serialize_v5,
     sign_transparent,
     t1_to_tex,
 )
@@ -154,20 +154,19 @@ EXPIRY_DELTA = 40
 class ZecBuilt:
     """A built (unsigned) transparent spend, ready for the verify gate + signer."""
 
-    tx: TxV4
+    tx: TxV5
     spent: list[tuple[bytes, int]]  # per input: (scriptPubKey, value)
     privkeys: list[bytes]
     outputs: list[TxOutput]  # re-extracted from the serialized bytes (neutral)
     fee: int
     change_address: str
-    branch_id: int
 
 
 class ZecAdapter(GatedTxBuilder):
     """ChainAdapter for Zcash (transparent P2PKH): hold, balance, send, sweep.
 
     The build-then-gate wrappers come from :class:`GatedTxBuilder` (shared with
-    the bitcoinlib UTXO chains); this adapter supplies the bespoke v4/ZIP-243
+    the bitcoinlib UTXO chains); this adapter supplies the bespoke v5/ZIP-244
     ``build_unsigned_swap`` hook and ``sign``.
     """
 
@@ -279,7 +278,7 @@ class ZecAdapter(GatedTxBuilder):
             symbol="ZEC",
         )
 
-    # --- Phase 2: send / sweep (bespoke v4/ZIP-243 signer, ZIP-317 fees) -------
+    # --- Phase 2: send / sweep (bespoke v5/ZIP-244 signer, ZIP-317 fees) -------
 
     def fetch_utxos(
         self,
@@ -349,9 +348,10 @@ class ZecAdapter(GatedTxBuilder):
             outputs.append(TxOut(0, encode_op_return(payload)))
         if change > 0:
             outputs.append(TxOut(change, address_to_script(change_address)))
-        tx = TxV4(
+        tx = TxV5(
             inputs=tuple(TxIn(bytes.fromhex(u.txid)[::-1], u.vout) for u in chosen),
             outputs=tuple(outputs),
+            branch_id=self.branch_id(),
             expiry_height=self.latest_height() + EXPIRY_DELTA,
         )
         return ZecBuilt(
@@ -373,11 +373,10 @@ class ZecAdapter(GatedTxBuilder):
                         decode_op_return(o.script) if o.script[:1] == b"\x6a" else None
                     ),
                 )
-                for o in parse_v4(serialize_v4(tx)).outputs
+                for o in parse_v5(serialize_v5(tx)).outputs
             ],
             fee=fee,
             change_address=change_address,
-            branch_id=self.branch_id(),
         )
 
     def canonical_address(self, address: str) -> str:
@@ -391,10 +390,8 @@ class ZecAdapter(GatedTxBuilder):
             return address  # a t3… has no TEX form
 
     def sign(self, built: ZecBuilt) -> list[str]:
-        signed = sign_transparent(
-            built.tx, built.spent, built.privkeys, built.branch_id
-        )
-        return [serialize_v4(signed).hex()]
+        signed = sign_transparent(built.tx, built.spent, built.privkeys)
+        return [serialize_v5(signed).hex()]
 
     def broadcast(self, raws: list[str]) -> str:
         tx_id = ""

@@ -1,30 +1,31 @@
-"""Zcash v4 (Sapling-format) transparent transaction build / sighash / sign.
+"""Zcash v5 (NU5-format) transparent transaction build / sighash / sign.
 
-bitcoinlib cannot produce Zcash signatures (see docs/zcash.md): since
-Overwinter the transaction format carries an ``fOverwintered`` header, a
-version-group id, an expiry height and shielded sections, and the signature
-hash is ZIP-243 — BLAKE2b-256 personalized with the *consensus branch id* of
-the active network upgrade, over a BIP143-like-but-different preimage. This
-module implements exactly the transparent-only subset the wallet needs: v4
-transactions with P2PKH inputs, P2PKH/P2SH (t1/t3) outputs and empty shielded
-sections. The wallet only ever *spends* its own P2PKH inputs; P2SH support is
-for paying t3 recipients (exchange/multisig deposit addresses). ZIP-320 TEX
-addresses (``tex1…``, bech32m over a P2PKH hash — THORChain's ZEC vault uses
-one, and only as a vault: ``addresses.py`` still refuses ``tex1…`` as a send
-recipient) pay an ordinary P2PKH output; ZIP-320's only extra demand, that the
-spend have transparent inputs only, is the only kind of spend built here.
+bitcoinlib cannot produce Zcash signatures (see docs/zcash.md): the
+transaction format carries an ``fOverwintered`` header, a version-group id,
+the consensus branch id, an expiry height and shielded sections, and both the
+txid and the signature hash are ZIP-244 trees of BLAKE2b-256 digests, rooted in
+a personalization carrying the *consensus branch id* of the active network
+upgrade. This module implements exactly the transparent-only subset the wallet
+needs: v5 (ZIP-225) transactions with P2PKH inputs, P2PKH/P2SH (t1/t3) outputs
+and empty Sapling/Orchard bundles. The wallet only ever *spends* its own P2PKH
+inputs; P2SH support is for paying t3 recipients (exchange/multisig deposit
+addresses). ZIP-320 TEX addresses (``tex1…``, bech32m over a P2PKH hash —
+THORChain's ZEC vault uses one, and only as a vault: ``addresses.py`` still
+refuses ``tex1…`` as a send recipient) pay an ordinary P2PKH output;
+ZIP-320's only extra demand, that the spend have transparent inputs only, is
+the only kind of spend built here.
 
-Correctness anchors (test_zcash.py): a real mainnet v4 transaction round-trips
-byte-identically through ``parse_v4``/``serialize_v4``, and its embedded ECDSA
-signature verifies against the ZIP-243 digest computed here — so the sighash
+Correctness anchors (test_zcash.py): a real mainnet v5 transaction mined after
+NU7 round-trips byte-identically through ``parse_v5``/``serialize_v5``, its
+txid equals the ZIP-244 tree hash computed here, and its embedded ECDSA
+signatures verify against the ZIP-244 digest computed here — so the sighash
 matches what real Zcash wallets sign, not merely our own reading of the spec.
 The consensus branch id is never hardcoded in the adapter: it is fetched live
 from lightwalletd, because a stale id after a network upgrade would make every
-signature invalid.
+signature invalid (and v5 also serializes it, so the node rejects a stale one).
 
-v4 remains consensus-valid on mainnet (recent blocks still carry v4
-transparent txs, which is where the test fixture comes from); moving to
-v5/ZIP-244 is only needed if v4 is ever deprecated.
+Why v5: NU7 dropped v4 ("transaction version 4 not supported by the network
+upgrade Nu7"); v5 is still mined after NU7.
 """
 
 from __future__ import annotations
@@ -38,8 +39,8 @@ from coincurve import PrivateKey, PublicKey
 
 from swapsack.bech32 import bech32m_decode, bech32m_encode
 
-V4_HEADER = 0x80000004  # fOverwintered | version 4
-V4_VERSION_GROUP = 0x892F2085  # Sapling
+V5_HEADER = 0x80000005  # fOverwintered | version 5
+V5_VERSION_GROUP = 0x26A7270A  # NU5
 SIGHASH_ALL = 1
 PREFIX_T1 = b"\x1c\xb8"  # transparent P2PKH ("t1…")
 PREFIX_T3 = b"\x1c\xbd"  # transparent P2SH ("t3…")
@@ -47,7 +48,7 @@ TEX_HRP = "tex"  # ZIP-320 transparent-source-only P2PKH ("tex1…"), mainnet
 
 
 class ZcashTxError(ValueError):
-    """A transaction that cannot be parsed/built as transparent-only v4."""
+    """A transaction that cannot be parsed/built as transparent-only v5."""
 
 
 # --- script / address helpers -------------------------------------------------
@@ -158,9 +159,10 @@ class TxOut:
 
 
 @dataclasses.dataclass(frozen=True)
-class TxV4:
+class TxV5:
     inputs: tuple[TxIn, ...]
     outputs: tuple[TxOut, ...]
+    branch_id: int  # consensus branch id; serialized AND committed by ZIP-244
     lock_time: int = 0
     expiry_height: int = 0
 
@@ -173,138 +175,203 @@ def _varint(n: int) -> bytes:
     raise ZcashTxError(f"varint {n} out of the transparent-tx range")
 
 
+def _take(b: bytes, i: int, n: int) -> tuple[bytes, int]:
+    """``n`` bytes at ``i``, or a ZcashTxError if the tx ends first."""
+    if i + n > len(b):
+        raise ZcashTxError("truncated tx")
+    return b[i : i + n], i + n
+
+
 def _read_varint(b: bytes, i: int) -> tuple[int, int]:
-    v = b[i]
+    (v,), i = _take(b, i, 1)
     if v < 0xFD:
-        return v, i + 1
+        return v, i
     if v == 0xFD:
-        return int.from_bytes(b[i + 1 : i + 3], "little"), i + 3
+        raw, i = _take(b, i, 2)
+        return int.from_bytes(raw, "little"), i
     raise ZcashTxError("varint too large for a transparent tx")
 
 
-def serialize_v4(tx: TxV4) -> bytes:
-    """Serialize a transparent-only v4 transaction (empty shielded sections)."""
-    out = struct.pack("<I", V4_HEADER) + struct.pack("<I", V4_VERSION_GROUP)
-    out += _varint(len(tx.inputs))
-    for i in tx.inputs:
-        out += (
-            i.prev_txid
-            + struct.pack("<I", i.vout)
-            + _varint(len(i.script_sig))
-            + i.script_sig
-            + struct.pack("<I", i.sequence)
+def _ser_inputs(inputs: tuple[TxIn, ...]) -> bytes:
+    return _varint(len(inputs)) + b"".join(
+        i.prev_txid
+        + struct.pack("<I", i.vout)
+        + _varint(len(i.script_sig))
+        + i.script_sig
+        + struct.pack("<I", i.sequence)
+        for i in inputs
+    )
+
+
+def _ser_outputs(outputs: tuple[TxOut, ...]) -> bytes:
+    return b"".join(
+        struct.pack("<Q", o.value) + _varint(len(o.script)) + o.script for o in outputs
+    )
+
+
+def serialize_v5(tx: TxV5) -> bytes:
+    """Serialize a transparent-only v5 transaction (ZIP-225, no shielded bundles)."""
+    return (
+        struct.pack(
+            "<IIIII",
+            V5_HEADER,
+            V5_VERSION_GROUP,
+            tx.branch_id,
+            tx.lock_time,
+            tx.expiry_height,
         )
-    out += _varint(len(tx.outputs))
-    for o in tx.outputs:
-        out += struct.pack("<Q", o.value) + _varint(len(o.script)) + o.script
-    out += struct.pack("<I", tx.lock_time)
-    out += struct.pack("<I", tx.expiry_height)
-    out += struct.pack("<q", 0)  # valueBalance (no shielded value)
-    out += b"\x00\x00\x00"  # empty vShieldedSpend, vShieldedOutput, vJoinSplit
-    return out
+        + _ser_inputs(tx.inputs)
+        + _varint(len(tx.outputs))
+        + _ser_outputs(tx.outputs)
+        + b"\x00\x00\x00"  # nSpendsSapling, nOutputsSapling, nActionsOrchard
+    )
 
 
-def parse_v4(raw: bytes) -> TxV4:
-    """Parse a transparent-only v4 transaction; reject anything shielded."""
-    i = 0
-    header = int.from_bytes(raw[i : i + 4], "little")
-    vgroup = int.from_bytes(raw[i + 4 : i + 8], "little")
-    i += 8
-    if header != V4_HEADER or vgroup != V4_VERSION_GROUP:
-        raise ZcashTxError(f"not a v4/Sapling tx (header {header:#x})")
+def parse_v5(raw: bytes) -> TxV5:
+    """Parse a transparent-only v5 transaction; reject anything shielded."""
+    if len(raw) < 20:
+        raise ZcashTxError("truncated tx")
+    header, vgroup, branch_id, lock_time, expiry_height = struct.unpack_from(
+        "<IIIII", raw
+    )
+    if header != V5_HEADER or vgroup != V5_VERSION_GROUP:
+        raise ZcashTxError(f"not a v5/NU5 tx (header {header:#x})")
+    i = 20
     n_in, i = _read_varint(raw, i)
     inputs = []
     for _ in range(n_in):
-        prev_txid = raw[i : i + 32]
-        vout = int.from_bytes(raw[i + 32 : i + 36], "little")
-        i += 36
+        prev_txid, i = _take(raw, i, 32)
+        vout, i = _take(raw, i, 4)
         slen, i = _read_varint(raw, i)
-        script_sig = raw[i : i + slen]
-        i += slen
-        sequence = int.from_bytes(raw[i : i + 4], "little")
-        i += 4
-        inputs.append(TxIn(prev_txid, vout, script_sig, sequence))
+        script_sig, i = _take(raw, i, slen)
+        sequence, i = _take(raw, i, 4)
+        inputs.append(
+            TxIn(
+                prev_txid,
+                int.from_bytes(vout, "little"),
+                script_sig,
+                int.from_bytes(sequence, "little"),
+            )
+        )
     n_out, i = _read_varint(raw, i)
     outputs = []
     for _ in range(n_out):
-        value = int.from_bytes(raw[i : i + 8], "little")
-        i += 8
+        value, i = _take(raw, i, 8)
         slen, i = _read_varint(raw, i)
-        outputs.append(TxOut(value, raw[i : i + slen]))
-        i += slen
-    lock_time = int.from_bytes(raw[i : i + 4], "little")
-    expiry_height = int.from_bytes(raw[i + 4 : i + 8], "little")
-    value_balance = int.from_bytes(raw[i + 8 : i + 16], "little", signed=True)
-    i += 16
-    n_ss, i = _read_varint(raw, i)
-    n_so, i = _read_varint(raw, i)
-    n_js, i = _read_varint(raw, i)
-    if value_balance != 0 or n_ss or n_so or n_js:
+        script, i = _take(raw, i, slen)
+        outputs.append(TxOut(int.from_bytes(value, "little"), script))
+    _take(raw, i, 3)  # the three empty-bundle counts must at least be there
+    if raw[i:] != b"\x00\x00\x00":
         raise ZcashTxError("tx carries shielded components; transparent-only here")
-    if i != len(raw):
-        raise ZcashTxError(f"trailing bytes after tx ({len(raw) - i})")
-    return TxV4(tuple(inputs), tuple(outputs), lock_time, expiry_height)
+    return TxV5(tuple(inputs), tuple(outputs), branch_id, lock_time, expiry_height)
 
 
-def txid(raw: bytes) -> str:
-    """The v4 txid: double-SHA256, displayed byte-reversed (as explorers show)."""
-    return hashlib.sha256(hashlib.sha256(raw).digest()).digest()[::-1].hex()
-
-
-# --- ZIP-243 sighash + signing --------------------------------------------------
+# --- ZIP-244 txid + sighash ------------------------------------------------------
 
 
 def _blake2b256(person: bytes, data: bytes) -> bytes:
     return hashlib.blake2b(data, digest_size=32, person=person).digest()
 
 
-def sighash_zip243(
-    tx: TxV4, index: int, script_code: bytes, value: int, branch_id: int
-) -> bytes:
-    """The SIGHASH_ALL digest for ``tx.inputs[index]`` per ZIP-243.
-
-    ``script_code``/``value`` are the spent output's scriptPubKey and amount;
-    ``branch_id`` is the ACTIVE consensus branch id (from lightwalletd) — it is
-    baked into the BLAKE2b personalization, so a stale id changes every digest.
-    """
-    prevouts = b"".join(i.prev_txid + struct.pack("<I", i.vout) for i in tx.inputs)
-    sequences = b"".join(struct.pack("<I", i.sequence) for i in tx.inputs)
-    outs = b"".join(
-        struct.pack("<Q", o.value) + _varint(len(o.script)) + o.script
-        for o in tx.outputs
+def _header_digest(tx: TxV5) -> bytes:
+    return _blake2b256(
+        b"ZTxIdHeadersHash",
+        struct.pack(
+            "<IIIII",
+            V5_HEADER,
+            V5_VERSION_GROUP,
+            tx.branch_id,
+            tx.lock_time,
+            tx.expiry_height,
+        ),
     )
-    zero32 = b"\x00" * 32
+
+
+def _prevouts_digest(tx: TxV5) -> bytes:
+    return _blake2b256(
+        b"ZTxIdPrevoutHash",
+        b"".join(i.prev_txid + struct.pack("<I", i.vout) for i in tx.inputs),
+    )
+
+
+def _sequence_digest(tx: TxV5) -> bytes:
+    return _blake2b256(
+        b"ZTxIdSequencHash", b"".join(struct.pack("<I", i.sequence) for i in tx.inputs)
+    )
+
+
+def _outputs_digest(tx: TxV5) -> bytes:
+    return _blake2b256(b"ZTxIdOutputsHash", _ser_outputs(tx.outputs))
+
+
+def _root(tx: TxV5, transparent_digest: bytes) -> bytes:
+    """The ZIP-244 root over the four bundle digests (Sapling/Orchard empty)."""
+    return _blake2b256(
+        b"ZcashTxHash_" + struct.pack("<I", tx.branch_id),
+        _header_digest(tx)
+        + transparent_digest
+        + _blake2b256(b"ZTxIdSaplingHash", b"")
+        + _blake2b256(b"ZTxIdOrchardHash", b""),
+    )
+
+
+def txid(raw: bytes) -> str:
+    """The v5 txid: the ZIP-244 tree hash, displayed byte-reversed."""
+    tx = parse_v5(raw)
+    if not tx.inputs and not tx.outputs:
+        transparent = _blake2b256(b"ZTxIdTranspaHash", b"")
+    else:
+        transparent = _blake2b256(
+            b"ZTxIdTranspaHash",
+            _prevouts_digest(tx) + _sequence_digest(tx) + _outputs_digest(tx),
+        )
+    return _root(tx, transparent)[::-1].hex()
+
+
+def sighash_zip244(tx: TxV5, index: int, spent: list[tuple[bytes, int]]) -> bytes:
+    """The SIGHASH_ALL digest for ``tx.inputs[index]`` per ZIP-244 (S.2).
+
+    ``spent`` is every input's spent output as ``(scriptPubKey, value)``, in
+    input order: unlike ZIP-243, the digest commits to ALL inputs' amounts and
+    scripts. The branch id comes from ``tx`` itself (it is serialized in v5).
+    """
+    if len(spent) != len(tx.inputs):
+        raise ZcashTxError("spent outputs and inputs must align 1:1")
+    amounts = _blake2b256(
+        b"ZTxTrAmountsHash", b"".join(struct.pack("<q", v) for _, v in spent)
+    )
+    scripts = _blake2b256(
+        b"ZTxTrScriptsHash", b"".join(_varint(len(s)) + s for s, _ in spent)
+    )
     inp = tx.inputs[index]
-    preimage = (
-        struct.pack("<I", V4_HEADER)
-        + struct.pack("<I", V4_VERSION_GROUP)
-        + _blake2b256(b"ZcashPrevoutHash", prevouts)
-        + _blake2b256(b"ZcashSequencHash", sequences)
-        + _blake2b256(b"ZcashOutputsHash", outs)
-        + zero32  # hashJoinSplits (none)
-        + zero32  # hashShieldedSpends (none)
-        + zero32  # hashShieldedOutputs (none)
-        + struct.pack("<I", tx.lock_time)
-        + struct.pack("<I", tx.expiry_height)
-        + struct.pack("<q", 0)  # valueBalance
-        + struct.pack("<I", SIGHASH_ALL)
-        + inp.prev_txid
+    script_code, value = spent[index]
+    txin = _blake2b256(
+        b"Zcash___TxInHash",
+        inp.prev_txid
         + struct.pack("<I", inp.vout)
+        + struct.pack("<q", value)
         + _varint(len(script_code))
         + script_code
-        + struct.pack("<Q", value)
-        + struct.pack("<I", inp.sequence)
+        + struct.pack("<I", inp.sequence),
     )
-    person = b"ZcashSigHash" + struct.pack("<I", branch_id)
-    return _blake2b256(person, preimage)
+    transparent = _blake2b256(
+        b"ZTxIdTranspaHash",
+        bytes([SIGHASH_ALL])
+        + _prevouts_digest(tx)
+        + amounts
+        + scripts
+        + _sequence_digest(tx)
+        + _outputs_digest(tx)
+        + txin,
+    )
+    return _root(tx, transparent)
 
 
 def sign_transparent(
-    tx: TxV4,
+    tx: TxV5,
     spent: list[tuple[bytes, int]],  # per input: (scriptPubKey, value) being spent
     privkeys: list[bytes],
-    branch_id: int,
-) -> TxV4:
+) -> TxV5:
     """Sign every input (SIGHASH_ALL) and return the tx with scriptSigs filled.
 
     Refuses to return anything that does not verify: each produced signature is
@@ -314,7 +381,7 @@ def sign_transparent(
     if not (len(tx.inputs) == len(spent) == len(privkeys)):
         raise ZcashTxError("inputs, spent outputs and keys must align 1:1")
     signed = []
-    for index, (inp, (script_code, value), priv) in enumerate(
+    for index, (inp, (script_code, _), priv) in enumerate(
         zip(tx.inputs, spent, privkeys, strict=True)
     ):
         # The wallet only owns t1 P2PKH; a P2SH (t3) input cannot be signed with
@@ -322,7 +389,9 @@ def sign_transparent(
         # than lean on script_to_address (which now also decodes P2SH outputs).
         if _p2pkh_hash160(script_code) is None:
             raise ZcashTxError(f"input {index} spends a non-P2PKH output")
-        digest = sighash_zip243(tx, index, script_code, value, branch_id)
+        # scriptSigs are not committed to by ZIP-244, so every digest can be
+        # taken over the unsigned tx.
+        digest = sighash_zip244(tx, index, spent)
         key = PrivateKey(priv)
         der = key.sign(digest, hasher=None)
         pub = key.public_key.format(compressed=True)
