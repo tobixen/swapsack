@@ -55,6 +55,24 @@ def test_gather_skips_errors_below_min_and_no_memo():
     assert [b.name for b, _ in results] == ["ok"]
 
 
+def test_gather_records_why_each_backend_refused():
+    # 865 ADA -> BTC on 2026-12-01: Maya refused at the 3% default tolerance,
+    # THORChain has no ADA pool, and all the user saw was "no swap backend
+    # can serve this pair/amount".
+    refusals = {}
+    backends = [
+        Backend("ok", FakeClient(make_quote(100))),
+        Backend("err", FakeClient(exc=ThorchainError("pool does not exist"))),
+        Backend("toolow", FakeClient(make_quote(100, min_in=999_999))),
+        Backend("nomemo", FakeClient(make_quote(100, memo=None))),
+    ]
+    gather_quotes(backends, "BTC.BTC", "ETH.ETH", 178100, "0xdest", refusals=refusals)
+    assert set(refusals) == {"err", "toolow", "nomemo"}
+    assert refusals["err"] == "pool does not exist"
+    assert "999999" in refusals["toolow"] and "minimum" in refusals["toolow"]
+    assert "memo" in refusals["nomemo"]
+
+
 def test_gather_quotes_threads_tolerance_bps():
     captured = {}
 

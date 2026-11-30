@@ -180,6 +180,12 @@ automatically from git tags (PEP 440 / SemVer).
   broadcasting, swapsack now waits for the block (up to 30 seconds) and says
   `BROADCAST FAILED` with the node's reason when it failed.
 
+- **"no swap backend can serve this pair/amount" now says why.** With
+  `--backend auto` (the default), `swap` and `quote` dropped each backend's
+  answer, so a swap Maya refused only for exceeding the slippage tolerance
+  looked impossible. The abort now lists every backend's reason, with the
+  same advice (`--stream-interval`, `--tolerance-bps`) a single backend gives.
+
 - **A service that says it is down is no longer reported as "rate-limited".**
   When a server answers that it is unavailable and says why (such as
   Chainflip's quote API, down for maintenance since its November 2026

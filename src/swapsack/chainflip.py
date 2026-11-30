@@ -573,6 +573,7 @@ class ChainflipBackend:
         tolerance_bps: int | None = None,  # noqa: ARG002 (no quote-side limit)
         streaming_interval: int | None = None,
         streaming_quantity: int | None = None,  # noqa: ARG002 (with the interval)
+        reasons: list[str] | None = None,
     ) -> ChainflipQuote | None:
         """One quote, or None when this backend can't serve the swap.
 
@@ -583,18 +584,28 @@ class ChainflipBackend:
         swap would not take. ``tolerance_bps`` shapes the vault swap's on-chain
         ``min_output_amount`` floor at execution time, not the quote.
         """
-        if streaming_interval is not None or not self.serves(from_asset, to_asset):
-            return None
-        src = CHAINFLIP_ASSETS[from_asset]
-        native = deposit_units(amount, src[2])
-        if native <= 0:
+        why = None
+        if streaming_interval is not None:
+            why = "does not do streaming swaps"
+        elif not self.serves(from_asset, to_asset):
+            why = "does not trade this pair"
+        else:
+            src = CHAINFLIP_ASSETS[from_asset]
+            native = deposit_units(amount, src[2])
+            if native <= 0:
+                why = "amount too small for the asset's own units"
+        if why is not None:
+            if reasons is not None:
+                reasons.append(why)
             return None
         try:
             payload = self.client.quote(src[:2], CHAINFLIP_ASSETS[to_asset][:2], native)
             return parse_chainflip_quote(
                 payload, from_asset=from_asset, to_asset=to_asset
             )
-        except (ChainflipError, KeyError, ValueError, TypeError, *HTTP_ERRORS):
+        except (ChainflipError, KeyError, ValueError, TypeError, *HTTP_ERRORS) as exc:
+            if reasons is not None:
+                reasons.append(str(exc) or type(exc).__name__)
             return None
 
 

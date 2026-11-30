@@ -1194,3 +1194,12 @@ def test_swap_status_asks_for_the_txid_it_was_given():
     status = client.swap_status("3b" * 32)
     assert asked == [f"https://chainflip-swap.chainflip.io/v2/swaps/{'3b' * 32}"]
     assert status.swap_id == "1776971"
+
+
+def test_try_quote_says_why_it_declined():
+    backend = _backend()
+    reasons = []
+    backend.try_quote(BTC, ETH, 10_000_000, None, streaming_interval=1, reasons=reasons)
+    backend.try_quote(USDC_ETH, ETH, 1, None, reasons=reasons)
+    assert "streaming" in reasons[0]
+    assert "too small" in reasons[1]

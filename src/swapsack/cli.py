@@ -46,6 +46,8 @@ from swapsack.swap import (
     SwapRequest,
     TxFailed,
     execute_swap,
+    explain_quote_error,
+    is_tolerance_rejection,
     prepare_swap,
     require_lp_withdraw_open,
 )
@@ -1223,6 +1225,7 @@ def _select_backend(  # noqa: ANN202 (Backend, lazy import)
             backend.client.close()
             raise SwapAborted(f"{backend.name} cannot serve {from_asset} -> {to_asset}")
         return backend
+    refusals: dict[str, str] = {}
     results = gather_quotes(
         backends,
         from_asset,
@@ -1230,6 +1233,7 @@ def _select_backend(  # noqa: ANN202 (Backend, lazy import)
         amount,
         destination,
         tolerance_bps=tolerance_bps,
+        refusals=refusals,
         **_streaming_kwargs(args),
     )
     executable = [
@@ -1240,7 +1244,11 @@ def _select_backend(  # noqa: ANN202 (Backend, lazy import)
     if not executable:
         for unused in backends:
             unused.client.close()
-        raise SwapAborted("no swap backend can serve this pair/amount")
+        raise SwapAborted(
+            _no_backend_message(
+                results, refusals, tolerance_bps or DEFAULT_TOLERANCE_BPS
+            )
+        )
     backend, quote = best_quote(executable)
     _note_unexecutable_best(
         results,
@@ -1257,6 +1265,34 @@ def _select_backend(  # noqa: ANN202 (Backend, lazy import)
         if unused is not backend:
             unused.client.close()
     return backend
+
+
+def _no_backend_message(
+    results,  # noqa: ANN001 (list[tuple[SwapBackend, quote]])
+    refusals: dict[str, str],
+    tolerance_bps: int,
+) -> str:
+    """Why no backend can take the swap, one line per backend that was asked.
+
+    A backend's own reason is what tells the user what to change: the same
+    tolerance advice an explicit ``--backend`` gives, a missing pool, a
+    minimum. Backends that do not list the pair at all are left out.
+    """
+    from swapsack.thorchain import ThorchainError
+
+    lines = [
+        "  - " + explain_quote_error(ThorchainError(why), tolerance_bps, name)
+        if is_tolerance_rejection(why)
+        else f"  - {name}: {why}"
+        for name, why in refusals.items()
+    ]
+    lines += [
+        f"  - {backend.name} quoted it, but cannot execute this swap"
+        for backend, _ in results
+    ]
+    if not lines:
+        return "no swap backend lists this pair"
+    return "no swap backend can serve this pair/amount:\n" + "\n".join(lines)
 
 
 def _note_unexecutable_best(
@@ -1463,16 +1499,21 @@ def cmd_quote(args: argparse.Namespace) -> int:
     else:
         backends = _backends_for(args)
     try:
+        refusals: dict[str, str] = {}
         results = gather_quotes(
             backends,
             ASSET[args.from_],
             ASSET[args.to_],
             amount,
             dest,
+            refusals=refusals,
             **_streaming_kwargs(args),
         )
         if not results:
-            print("no backend can serve this swap", file=sys.stderr)
+            print(
+                _no_backend_message([], refusals, DEFAULT_TOLERANCE_BPS),
+                file=sys.stderr,
+            )
             return 1
         chosen, chosen_quote = best_quote(results)
         print(f"in:     {args.amount} {args.from_}  ->  {args.to_}")

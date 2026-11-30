@@ -72,7 +72,10 @@ class SwapBackend(Protocol):
         tolerance_bps: int | None = None,
         streaming_interval: int | None = None,
         streaming_quantity: int | None = None,
-    ) -> Quote | CowQuote | ChainflipQuote | None: ...
+        reasons: list[str] | None = None,
+    ) -> Quote | CowQuote | ChainflipQuote | None:
+        """A quote, or None; when None, why goes onto ``reasons`` if given."""
+        ...
 
 
 @dataclasses.dataclass(frozen=True)
@@ -99,9 +102,11 @@ class Backend:
         tolerance_bps: int | None = None,
         streaming_interval: int | None = None,
         streaming_quantity: int | None = None,
+        reasons: list[str] | None = None,
     ) -> Quote | None:
         """One quote, or None when this backend can't serve the swap (no pool,
-        halted, below minimum, no memo, or a network error).
+        halted, below minimum, no memo, or a network error); the why goes onto
+        ``reasons`` when given.
 
         ``tolerance_bps`` is always passed explicitly (None -> the client omits
         the param -> no limit — the informational ``quote`` path, where the
@@ -121,11 +126,25 @@ class Backend:
             quote = self.client.quote_swap(
                 from_asset, to_asset, amount, destination, **extra
             )
-        except (ThorchainError, *HTTP_ERRORS):
+        except (ThorchainError, *HTTP_ERRORS) as exc:
+            _note(reasons, str(exc))
             return None
-        if quote.memo and amount >= quote.recommended_min_amount_in:
+        if not quote.memo:
+            _note(reasons, "the quote carries no memo to deposit with")
+        elif amount < quote.recommended_min_amount_in:
+            _note(
+                reasons,
+                f"amount {amount} is below the recommended minimum of "
+                f"{quote.recommended_min_amount_in} (1e8 units)",
+            )
+        else:
             return quote
         return None
+
+
+def _note(reasons: list[str] | None, reason: str) -> None:
+    if reasons is not None:
+        reasons.append(reason)
 
 
 def default_backends() -> list[Backend]:
@@ -172,6 +191,7 @@ def gather_quotes(
     tolerance_bps: int | None = None,
     streaming_interval: int | None = None,
     streaming_quantity: int | None = None,
+    refusals: dict[str, str] | None = None,
 ) -> list[tuple[SwapBackend, Quote | CowQuote | ChainflipQuote]]:
     """Quote every backend that can serve this pair; drop the ones that can't.
 
@@ -180,11 +200,16 @@ def gather_quotes(
     ``streaming_quantity`` request a streaming (slip-reducing) quote on the
     thornode backends — and rule out backends with no streaming concept — so
     selection reflects the price the swap will actually use.
+
+    ``refusals``, when given, collects why each backend that serves the pair
+    returned no quote (backend name -> reason), so a caller left with nothing
+    can say why rather than only that.
     """
     results: list[tuple[SwapBackend, Quote | CowQuote | ChainflipQuote]] = []
     for backend in backends:
         if not backend.serves(from_asset, to_asset):
             continue
+        reasons: list[str] = []
         quote = backend.try_quote(
             from_asset,
             to_asset,
@@ -193,9 +218,12 @@ def gather_quotes(
             tolerance_bps=tolerance_bps,
             streaming_interval=streaming_interval,
             streaming_quantity=streaming_quantity,
+            reasons=reasons,
         )
         if quote is not None:
             results.append((backend, quote))
+        elif refusals is not None:
+            refusals[backend.name] = "; ".join(reasons) or "no quote"
     return results
 
 

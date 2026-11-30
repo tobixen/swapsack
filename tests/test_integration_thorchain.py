@@ -125,7 +125,7 @@ def test_small_high_fee_swap_rejected_at_default_tolerance_live():
     # A small TRX->USDT-TRON swap costs well over 3% (the fixed TRON outbound fee
     # dominates a ~$25 swap), so the default tolerance makes THORChain refuse the
     # quote. Guards both that behaviour and the 'price limit' substring that
-    # swap._explain_quote_error keys on to produce its actionable abort message.
+    # swap.explain_quote_error keys on to produce its actionable abort message.
     with ThorchainClient() as thor:
         try:
             thor.quote_swap(

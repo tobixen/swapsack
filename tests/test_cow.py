@@ -532,3 +532,20 @@ def test_parse_cow_quote_wraps_a_structurally_surprising_body():
     ):
         with pytest.raises(CowError):
             parse_cow_quote(payload, to_asset=USDC_ASSET, buy_decimals=6)
+
+
+def test_try_quote_says_why_it_declined():
+    # Listed in the "no swap backend can serve" abort: a reason, not "no quote".
+    backend = CowBackend(FakeCowClient())
+    reasons = []
+    backend.try_quote(
+        USDT_ASSET,
+        USDC_ASSET,
+        10_000_000_000,
+        RECEIVER,
+        streaming_interval=1,
+        reasons=reasons,
+    )
+    backend.try_quote(USDT_ASSET, USDC_ASSET, 10_000_000_000, None, reasons=reasons)
+    assert "streaming" in reasons[0]
+    assert "--dest" in reasons[1]

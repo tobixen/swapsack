@@ -428,6 +428,7 @@ class CowBackend:
         tolerance_bps: int | None = None,
         streaming_interval: int | None = None,
         streaming_quantity: int | None = None,
+        reasons: list[str] | None = None,
     ) -> CowQuote | None:
         """Quote for the shared ``gather_quotes`` surface; None = can't serve.
 
@@ -438,9 +439,18 @@ class CowBackend:
         ``destination`` doubles as the quote's ``from`` (the API wants one for
         fee estimation; balances are only checked at order submission).
         """
-        if streaming_interval is not None or destination is None:
-            return None
-        if not self.serves(from_asset, to_asset):
+        why = (
+            "does not do streaming swaps"
+            if streaming_interval is not None
+            else "needs a --dest to quote"
+            if destination is None
+            else None
+            if self.serves(from_asset, to_asset)
+            else "does not trade this pair"
+        )
+        if why is not None:
+            if reasons is not None:
+                reasons.append(why)
             return None
         try:
             return quote_pair(
@@ -451,7 +461,9 @@ class CowBackend:
                 from_address=destination,
                 receiver=destination,
             )
-        except (CowError, KeyError, ValueError, TypeError, *HTTP_ERRORS):
+        except (CowError, KeyError, ValueError, TypeError, *HTTP_ERRORS) as exc:
+            if reasons is not None:
+                reasons.append(str(exc) or type(exc).__name__)
             return None
 
 

@@ -82,7 +82,12 @@ def _require_tradable(thorchain: ThorchainLike, chain: str) -> ChainStatus:
     return status
 
 
-def _explain_quote_error(
+def is_tolerance_rejection(message: str) -> bool:
+    """Whether a quote refusal is the emit falling below the price limit."""
+    return any(p.search(message) for p in _TOLERANCE_REJECTIONS)
+
+
+def explain_quote_error(
     exc: ThorchainError, tolerance_bps: int, network: str = "THORChain"
 ) -> str:
     """Turn a raw THORChain/Maya quote rejection into an actionable abort message.
@@ -356,7 +361,7 @@ def prepare_swap(
         )
     except ThorchainError as exc:
         raise SwapAborted(
-            _explain_quote_error(exc, tolerance_bps, _network_name(thorchain))
+            explain_quote_error(exc, tolerance_bps, _network_name(thorchain))
         ) from exc
     if request.amount < quote.recommended_min_amount_in:
         raise SwapAborted(

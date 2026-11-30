@@ -733,6 +733,48 @@ def _select(
     )
 
 
+class _RefusingBackend(_ExecutableBackend):
+    def __init__(self, name, reason):
+        super().__init__()
+        self.name = name
+        self.reason = reason
+
+    def try_quote(self, *a, reasons=None, **kw):
+        if reasons is not None:
+            reasons.append(self.reason)
+
+
+def test_auto_says_why_every_backend_refused(monkeypatch):
+    backends = [
+        _RefusingBackend("thorchain", "pool does not exist: invalid request"),
+        _RefusingBackend(
+            "maya",
+            "failed to simulate swap: emit asset 214883 less than price limit 217220",
+        ),
+    ]
+    with pytest.raises(cli.SwapAborted) as exc:
+        _select(monkeypatch, backends)
+    text = str(exc.value)
+    assert "thorchain" in text and "pool does not exist" in text
+    # The tolerance refusal gets the same advice as with an explicit backend.
+    assert "maya" in text and "--stream-interval" in text
+    assert "--tolerance-bps" in text
+
+
+def test_auto_does_not_say_a_backend_rejected_what_it_never_quoted(monkeypatch):
+    # A refusal swapsack makes itself (no streaming, below the minimum) is not
+    # the venue rejecting a quote.
+    backends = [
+        _RefusingBackend("cow", "does not do streaming swaps"),
+        _RefusingBackend("thorchain", "pool does not exist: invalid request"),
+    ]
+    with pytest.raises(cli.SwapAborted) as exc:
+        _select(monkeypatch, backends)
+    text = str(exc.value)
+    assert "cow: does not do streaming swaps" in text
+    assert "rejected" not in text
+
+
 def test_explicit_price_only_backend_is_refused_with_a_usable_message(monkeypatch):
     with pytest.raises(cli.SwapAborted) as exc:
         _select(monkeypatch, [_PriceOnlyBackend()], backend_arg="chainflip")
