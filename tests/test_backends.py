@@ -56,7 +56,7 @@ def test_gather_skips_errors_below_min_and_no_memo():
 
 
 def test_gather_records_why_each_backend_refused():
-    # 865 ADA -> BTC on 2026-12-01: Maya refused at the 3% default tolerance,
+    # A large ADA -> BTC swap on 2026-12-01: Maya refused at the 3% tolerance,
     # THORChain has no ADA pool, and all the user saw was "no swap backend
     # can serve this pair/amount".
     refusals = {}

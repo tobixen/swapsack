@@ -191,6 +191,11 @@ automatically from git tags (PEP 440 / SemVer).
   all". `status` now finds the transaction on THORChain or Maya itself and
   says it failed, in which block, why, and that the fee was charged.
 
+- **A swap refused for its slippage no longer advises sending more.** The
+  tolerance refusal always said "Send a larger amount", which only helps when
+  a small swap is eaten by the fixed outbound fee. It now says which advice
+  fits a small swap and which a large one (`--stream-interval`).
+
 - **A service that says it is down is no longer reported as "rate-limited".**
   When a server answers that it is unavailable and says why (such as
   Chainflip's quote API, down for maintenance since its November 2026

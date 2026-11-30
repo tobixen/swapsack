@@ -749,7 +749,7 @@ def test_auto_says_why_every_backend_refused(monkeypatch):
         _RefusingBackend("thorchain", "pool does not exist: invalid request"),
         _RefusingBackend(
             "maya",
-            "failed to simulate swap: emit asset 214883 less than price limit 217220",
+            "failed to simulate swap: emit asset 100000 less than price limit 101000",
         ),
     ]
     with pytest.raises(cli.SwapAborted) as exc:

@@ -272,6 +272,25 @@ def test_prepare_translates_price_limit_error_into_tolerance_abort():
         prepare(thor=thor)
 
 
+def test_tolerance_advice_does_not_tell_a_large_swap_to_send_more():
+    # A large ADA -> BTC swap on 2026-12-01 was refused for its ~2% slippage, not a
+    # fixed fee; "Send a larger amount" pointed the wrong way. The refusal
+    # carries no fee breakdown, so the advice must name both cases.
+    from swapsack.swap import explain_quote_error
+    from swapsack.thorchain import ThorchainError
+
+    msg = explain_quote_error(
+        ThorchainError(
+            "failed to simulate swap: emit asset 100000 less than price limit 101000"
+        ),
+        300,
+        "Maya",
+    )
+    assert "Send a larger amount" not in msg
+    assert "small" in msg and "large" in msg
+    assert "--stream-interval" in msg and "--tolerance-bps" in msg
+
+
 def test_prepare_translates_generic_thorchain_error_into_abort():
     thor = _RaisingThor("pool suspended")
     with pytest.raises(SwapAborted, match="THORChain rejected"):

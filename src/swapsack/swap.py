@@ -96,8 +96,9 @@ def explain_quote_error(
     the quote derives that limit as ``feeless_emit * (10000 - tolerance_bps) /
     10000``, so when fees and slippage exceed the tolerance the quote is
     refused. Small swaps trip this easily because fixed outbound fees dominate
-    them. The rejection carries the emit and the limit, which is enough to
-    name the tolerance that would have cleared this particular quote.
+    them; large ones on slippage, against a shallow pool. The rejection
+    carries the emit and the limit, which is enough to name the tolerance
+    that would have cleared this particular quote.
 
     Checked in both sources: thornode derives the limit in
     ``x/thorchain/querier_quotes.go`` and compares the emit, net of the
@@ -118,9 +119,10 @@ def explain_quote_error(
             )
         return (
             f"{network} rejected the quote: the swap's fees and slippage exceed "
-            f"your {tolerance_bps / 100:.2f}% tolerance. Send a larger amount "
-            f"(fixed outbound fees dominate small swaps), spread it over blocks "
-            f"with --stream-interval to cut slippage, or raise --tolerance-bps."
+            f"your {tolerance_bps / 100:.2f}% tolerance. On a small swap the "
+            f"fixed outbound fee dominates: send more. On a large one slippage "
+            f"does: spread it over blocks with --stream-interval. Or raise "
+            f"--tolerance-bps."
             f"{needed} [{msg}]"
         )
     return f"{network} rejected the quote: {msg}"
