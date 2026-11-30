@@ -10,12 +10,17 @@ name: Integration (network)
 # signal, not a hard merge gate.
 #
 # To enable the broadcast loops, set repo secrets (the tests skip without them,
-# and skip gracefully if the funded account runs dry — never a hard failure):
-#   SWAPSACK_NILE_MNEMONIC          Nile account holding the TRC-20 + TRX
-#   SWAPSACK_NILE_TOKEN             a TRC-20 contract (base58) it holds
-#   SWAPSACK_NILE_RECIPIENT         optional; defaults to a self-transfer
-#   SWAPSACK_BTC_TESTNET_MNEMONIC   a funded BTC testnet3 account (send loop)
-#   SWAPSACK_ETH_SEPOLIA_MNEMONIC   a funded ETH Sepolia account (send loop)
+# and skip gracefully if the funded account runs dry — never a hard failure).
+# The secrets keep the project's old CRYPTOSWAP_WALLET_ prefix; the env names
+# the tests read are mapped in the step below:
+#   CRYPTOSWAP_WALLET_NILE_MNEMONIC          Nile account holding the TRC-20 + TRX
+#   CRYPTOSWAP_WALLET_NILE_TOKEN             a TRC-20 contract (base58) it holds
+#   CRYPTOSWAP_WALLET_NILE_RECIPIENT         optional; defaults to a self-transfer
+#   CRYPTOSWAP_WALLET_BTC_TESTNET_MNEMONIC   a funded BTC signet account (send loop)
+#   CRYPTOSWAP_WALLET_ETH_SEPOLIA_MNEMONIC   a funded ETH Sepolia account (send loop)
+# -rfEsP keeps the default failure/error summary and adds skip reasons
+# (which name the address to fund) and the broadcast txids printed by
+# passing loops into the log.
 # Use throwaway, testnet-only seeds here — never a seed that holds real funds.
 on:
   push:
@@ -35,7 +40,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
-      - run: uv run pytest -m network -v
+      - run: uv run pytest -m network -v -rfEsP
         env:
           SWAPSACK_NILE_MNEMONIC: ${{ secrets.CRYPTOSWAP_WALLET_NILE_MNEMONIC }}
           SWAPSACK_NILE_TOKEN: ${{ secrets.CRYPTOSWAP_WALLET_NILE_TOKEN }}

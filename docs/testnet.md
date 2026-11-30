@@ -12,10 +12,15 @@ does). The same mnemonic is set as both secrets below.
 
 ## Addresses to fund
 
+**Unverified (2026-11-30):** neither address below has ever transacted, yet
+CI's Sepolia loop passes, so the CI secrets likely derive other addresses.
+Read the funding address from the next **Integration (network)** log (skip
+reason, or `broadcast … from …`) before funding; see `docs/TODO.md`.
+
 | Chain | Network | Derivation | Address | Secret / env |
 |---|---|---|---|---|
-| BTC | **signet** | `m/84'/0'/0'/0/0` (P2WPKH) | `tb1qaxgpvty4myyaf7qwz43f9meq5qsuz2dfzhhrdr` | `SWAPSACK_BTC_TESTNET_MNEMONIC` |
-| ETH | Sepolia | `m/44'/60'/0'/0/0` | `0xd3074A2Bf86F5Db92C2F096302359CeEFEBC7176` | `SWAPSACK_ETH_SEPOLIA_MNEMONIC` |
+| BTC | **signet** | `m/84'/0'/0'/0/0` (P2WPKH) | `tb1qaxgpvty4myyaf7qwz43f9meq5qsuz2dfzhhrdr` | `CRYPTOSWAP_WALLET_BTC_TESTNET_MNEMONIC` → `SWAPSACK_BTC_TESTNET_MNEMONIC` |
+| ETH | Sepolia | `m/44'/60'/0'/0/0` | `0xd3074A2Bf86F5Db92C2F096302359CeEFEBC7176` | `CRYPTOSWAP_WALLET_ETH_SEPOLIA_MNEMONIC` → `SWAPSACK_ETH_SEPOLIA_MNEMONIC` |
 
 The BTC test defaults to **signet** (`blockstream.info/signet/api`). Signet and
 testnet3 share the same `tb1…` address format, so the address above is the same
@@ -63,9 +68,13 @@ dedicated small-value seed over reusing a real wallet's.
 
 ```sh
 # one seed, both secrets (GitHub Actions):
-gh secret set SWAPSACK_BTC_TESTNET_MNEMONIC     # paste the 12 words
-gh secret set SWAPSACK_ETH_SEPOLIA_MNEMONIC     # paste the same 12 words
+gh secret set CRYPTOSWAP_WALLET_BTC_TESTNET_MNEMONIC   # paste the 12 words
+gh secret set CRYPTOSWAP_WALLET_ETH_SEPOLIA_MNEMONIC   # paste the same 12 words
 ```
+
+The secrets keep the project's old `CRYPTOSWAP_WALLET_` prefix;
+`.github/workflows/integration.yml` maps them to the `SWAPSACK_` env names the
+tests read.
 
 Keep a copy of the words in a password manager too — the secret can't be read
 back, and this doc deliberately does **not** contain the seed.

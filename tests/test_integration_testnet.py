@@ -5,7 +5,8 @@ which recorded-fixture unit tests cannot. They move real (valueless) testnet
 coins, so each is gated on a funded testnet account supplied via env — like the
 Nile TRC-20 loop in ``test_tron.py`` — and skips for everyone else. Provide the
 account our wallet DERIVES. The funding addresses are documented in
-``docs/testnet.md`` (and each test prints its address on the send line):
+``docs/testnet.md``; an unfunded test names its address in the skip reason,
+and a broadcast prints its txid (CI runs with ``-rfEsP`` so both reach the log):
 
   BTC signet (default; override the network via env for testnet3/4):
     SWAPSACK_BTC_TESTNET_MNEMONIC   seed of a funded account
@@ -108,9 +109,12 @@ def test_btc_testnet_send_broadcast():
             amount, _ = sweep_amount(total, len(utxos), fee_rate, memo_len=0)
         except InsufficientFunds as exc:
             # Skip (not fail): a dust balance that can't cover the (often spiky)
-            # testnet3 fee is an environmental condition like an unfunded account,
-            # not a code regression. Top up the address printed above to run it.
-            pytest.skip(f"testnet account too small to sweep after fee: {exc}")
+            # testnet fee is an environmental condition like an unfunded account,
+            # not a code regression.
+            pytest.skip(
+                f"testnet account too small to sweep after fee: {exc} — top up "
+                + adapter.derive_address(BTC_TESTNET_MNEMONIC, receive_path)
+            )
         prepared = adapter.build_and_verify_send(
             recipient=recipient,
             amount=amount,
@@ -125,6 +129,7 @@ def test_btc_testnet_send_broadcast():
         assert prepared.safe, prepared.problems
         txid = adapter.broadcast(adapter.sign(prepared.built))
         assert txid
+        print(f"broadcast {txid}")
 
         seen = False
         for _ in range(20):  # wait for mempool acceptance (not a full confirmation)
@@ -180,7 +185,10 @@ def test_btc_testnet_partial_send_returns_change_on_chain():
         # Leave room for the fee and keep the change above dust, else this
         # degenerates into the sweep case the test above already covers.
         if amount < P2WPKH.dust or total - amount < P2WPKH.dust + 50_000:
-            pytest.skip(f"testnet balance {total} too small for a partial send")
+            pytest.skip(
+                f"testnet balance {total} too small for a partial send — top up "
+                + derive(receive_path)
+            )
 
         prepared = adapter.build_and_verify_send(
             recipient=recipient,
@@ -201,6 +209,7 @@ def test_btc_testnet_partial_send_returns_change_on_chain():
 
         txid = adapter.broadcast(adapter.sign(prepared.built))
         assert txid
+        print(f"broadcast {txid}")
 
         tx = None
         for _ in range(20):
@@ -257,6 +266,7 @@ def test_eth_sepolia_send_broadcast_and_confirm():
         assert prepared.built.chain_id == SEPOLIA_CHAIN_ID
         txid = adapter.broadcast(adapter.sign(prepared.built))
         assert txid
+        print(f"broadcast {txid} from {sender}")
 
         receipt = None
         for _ in range(30):  # ~12s blocks; wait up to ~90s for inclusion
@@ -335,6 +345,7 @@ def test_dash_mainnet_send_broadcast():
         assert prepared.safe, prepared.problems
         txid = adapter.broadcast(adapter.sign(prepared.built))
         assert txid
+        print(f"broadcast {txid}")
 
         seen = False
         for _ in range(20):  # wait for mempool acceptance, not a confirmation

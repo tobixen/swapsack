@@ -115,15 +115,18 @@ cross-referenced addresses within a time window.
 
 ## Integration tests towards testnet / stagenet
 
-- **Verify the funded broadcast loop actually RUNS in CI** (not just skips). A
-  fresh signet seed + Sepolia account are set as CI secrets and are being funded
-  (signetfaucet queued a payout on 2026-07-02; addresses in `docs/testnet.md`).
-  Once the coins land: (a) confirm the balances arrived (`address_info` /
-  `fetch_balance`), and (b) confirm the **Integration (network)** job reports
-  `test_btc_testnet_send_broadcast` and `test_eth_sepolia_send_broadcast_and_confirm`
-  as **PASSED, not skipped** — the tests skip when unfunded, so a green CI alone
-  does NOT prove a real testnet tx was broadcast. Inspect the run log for the
-  broadcast txids.
+- **Verify the funded broadcast loop actually RUNS in CI** (not just skips).
+  Status 2026-11-30: the documented addresses in `docs/testnet.md` have never
+  transacted (BTC signet: 0 txs; Sepolia: balance 0, nonce 0) — the July
+  signetfaucet payout never arrived. Yet the daily **Integration (network)**
+  run reports `test_eth_sepolia_send_broadcast_and_confirm` **PASSED**, which
+  needs ≥0.002 ETH: so the `CRYPTOSWAP_WALLET_ETH_SEPOLIA_MNEMONIC` secret (set
+  2026-07-01) derives a *different*, funded address, and the documented one
+  is stale or from another seed. `test_btc_testnet_send_broadcast` SKIPS.
+  CI now runs with `-rfEsP` and the loops print their txid and sender, so
+  the next run's log names the BTC address to fund (skip reason) and the
+  real ETH address. Then: correct `docs/testnet.md`, fund the
+  real signet address, and confirm the BTC loop PASSES too.
 - **Sepolia token send** (USDT/USDC on Sepolia) — to testnet-cover the ERC-20
   send/swap path. This was recorded as blocked on "the token-swap gate bakes in
   mainnet `CHAIN_ID`"; it does not. `EthAdapter.__init__` takes `chain_id` and
@@ -133,8 +136,6 @@ cross-referenced addresses within a time window.
   Sepolia token *contracts* and a funded test account.
 - **THORChain stagenet swaps** — a real cross-chain swap loop (deposit on one
   testnet, receive on another) needs a stagenet vault + memo, a bigger lift.
-- Wire the testnet secrets into the CI **Integration (network)** workflow so the
-  broadcast loops run there, not just locally.
 
 ## RBF — what the `bump` command still leaves open
 
