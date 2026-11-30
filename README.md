@@ -166,6 +166,12 @@ What you get and what it costs:
   Nothing to pass: `swapsack withdraw-liquidity --asset USDC-ETH --backend maya`
   picks the right one.  Both sides come back proportionally — the asset to your
   asset address, the CACAO to your `maya1…`.
+* **Withdraws stop while the network pauses LP or halts the chain.**  A
+  per-pool deposit pause (`PAUSELPDEPOSIT-*`) leaves withdraws open, but a
+  general one (`PAUSELP`, `PAUSELP<chain>`) or a halted chain makes the node
+  refuse them, with the trigger's fee spent all the same; on 2026-11-30
+  THORChain had every LP action paused.  `withdraw-liquidity` checks first and
+  refuses, naming the reason.
 
 See [docs/liquidity-symmetric.md](docs/liquidity-symmetric.md) for the
 mechanics and the full safety protocol.

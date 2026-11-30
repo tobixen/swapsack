@@ -4060,19 +4060,41 @@ class _FakeProtocolAdapter:
         return SimpleNamespace(problems=[], plan=SimpleNamespace(memo=kwargs["memo"]))
 
 
-def _wire_withdraw(monkeypatch, *, position, protocol=None):
+def _wire_withdraw(monkeypatch, *, position, protocol=None, lp_paused=False):
     """Route cmd_withdraw_liquidity's lookups at fakes; return what it reached."""
     import swapsack.cli as cli
+    from swapsack.thorchain import ChainStatus
 
     protocol = protocol or _FakeProtocolAdapter()
     seen = {"loads": 0, "asset_chain": [], "executed": []}
 
     class FakeClient:
+        path_prefix = "mayachain"
+
         def __enter__(self):
             return self
 
         def __exit__(self, *exc):
             return False
+
+        def inbound_addresses(self):
+            return {
+                chain: ChainStatus(
+                    chain=chain,
+                    gas_rate=1,
+                    gas_rate_units="",
+                    outbound_fee=0,
+                    dust_threshold=0,
+                    halted=False,
+                    global_trading_paused=False,
+                    chain_trading_paused=False,
+                    lp_actions_paused=lp_paused,
+                )
+                for chain in ("BTC", "ETH", "ZEC")
+            }
+
+        def mimir(self):
+            return {}
 
         def liquidity_provider(self, pool, address):
             if isinstance(position, Exception):
@@ -4153,6 +4175,49 @@ def test_withdraw_single_sided_still_triggers_from_the_asset_chain(monkeypatch):
     assert cli.cmd_withdraw_liquidity(args) == 0
     assert seen["asset_chain"] == [f"-:{ASSET['BTC']}:10000"]
     assert protocol.deposits == []
+
+
+def test_withdraw_refuses_while_lp_actions_are_paused(monkeypatch, capsys):
+    """THORChain refuses every withdraw while LP actions are paused: the
+    trigger fails on-chain with its fee spent. Refuse before the keystore."""
+    import swapsack.cli as cli
+
+    for position in (_symmetric_position(), None):
+        seen, protocol = _wire_withdraw(monkeypatch, position=position, lp_paused=True)
+        args = build_parser().parse_args(
+            ["withdraw-liquidity", "--asset", "USDC-ETH", "--backend", "maya"]
+        )
+        assert cli.cmd_withdraw_liquidity(args) == 1
+        assert seen["loads"] == 0
+        assert seen["asset_chain"] == [] and protocol.deposits == []
+        err = capsys.readouterr().err
+        assert "ABORTED" in err and "LP actions paused" in err
+
+
+def test_withdraw_reports_a_malformed_node_answer_without_a_traceback(
+    monkeypatch, capsys
+):
+    import swapsack.cli as cli
+
+    seen, protocol = _wire_withdraw(monkeypatch, position=None)
+
+    class Garbled:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def inbound_addresses(self):
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    monkeypatch.setattr(cli, "_liquidity_client", lambda args: Garbled())
+    args = build_parser().parse_args(
+        ["withdraw-liquidity", "--asset", "BTC", "--backend", "maya"]
+    )
+    assert cli.cmd_withdraw_liquidity(args) == 1
+    assert seen["loads"] == 0 and seen["asset_chain"] == []
+    assert "ABORTED" in capsys.readouterr().err
 
 
 def test_withdraw_refuses_when_the_position_lookup_fails(monkeypatch, capsys):

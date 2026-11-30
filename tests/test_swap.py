@@ -17,6 +17,7 @@ from swapsack.swap import (
     execute_swap,
     prepare_liquidity,
     prepare_swap,
+    require_lp_withdraw_open,
 )
 from swapsack.thorchain import ChainStatus, PoolDepth, Quote, SwapFees
 
@@ -565,16 +566,55 @@ def test_prepare_liquidity_add_aborts_when_pool_deposit_paused():
         )
 
 
-def test_prepare_liquidity_withdraw_allowed_when_lp_paused():
-    # Withdrawals must still work so LPs can exit even when deposits are paused.
-    p = prepare_liquidity(
-        thorchain=FakeThor(mimir={"PAUSELP": 1}),
-        adapter=FakeAdapter(),
-        memo="-:BTC.BTC:10000",
-        amount=None,
-        now=0,
+def _lp_status(chain="ZEC", *, lp_paused=None, halted=False):
+    return dataclasses.replace(
+        make_status(chain), halted=halted, lp_actions_paused=lp_paused
     )
-    assert p.plan.amount == 1001
+
+
+def test_withdraw_refused_while_the_node_reports_lp_actions_paused():
+    # THORChain on 2026-11-30: PAUSELP=1, and its inbound_addresses said
+    # chain_lp_actions_paused for ZEC and TRON. Two withdraw triggers went out
+    # anyway and failed with "unable to withdraw liquidity while chain is
+    # halted or paused LP actions", fee spent.
+    thor = FakeThor(status=_lp_status(lp_paused=True))
+    with pytest.raises(SwapAborted, match="LP actions paused"):
+        require_lp_withdraw_open(thor, "ZEC")
+
+
+def test_withdraw_refused_while_the_chain_is_halted():
+    thor = FakeThor(status=_lp_status(halted=True, lp_paused=False))
+    with pytest.raises(SwapAborted, match="halted"):
+        require_lp_withdraw_open(thor, "ZEC")
+
+
+def test_withdraw_open_when_the_node_reports_lp_actions_running():
+    # Where the node reports the flag it is THORChain's own verdict, so a
+    # mimir key it has already weighed does not override it.
+    thor = FakeThor(status=_lp_status(lp_paused=False), mimir={"PAUSELP": 1})
+    require_lp_withdraw_open(thor, "ZEC")
+
+
+@pytest.mark.parametrize("key", ["PAUSELP", "PAUSELPZEC"])
+def test_withdraw_falls_back_to_mimir_where_the_node_has_no_flag(key):
+    # Maya's inbound_addresses has no chain_lp_actions_paused.
+    thor = FakeThor(
+        status=_lp_status(lp_paused=None), mimir={key: 1}, path_prefix="mayachain"
+    )
+    with pytest.raises(SwapAborted, match=key):
+        require_lp_withdraw_open(thor, "ZEC")
+
+
+def test_withdraw_ignores_a_deposit_only_pause():
+    thor = FakeThor(
+        status=_lp_status(lp_paused=None), mimir={"PAUSELPDEPOSIT-ZEC-ZEC": 1}
+    )
+    require_lp_withdraw_open(thor, "ZEC")
+
+
+def test_withdraw_refused_for_a_chain_the_node_does_not_list():
+    with pytest.raises(SwapAborted, match="not listed"):
+        require_lp_withdraw_open(FakeThor(status=_lp_status("BTC")), "ZEC")
 
 
 def test_prepare_liquidity_withdraw_steps_over_dust_by_the_chains_smallest_unit():

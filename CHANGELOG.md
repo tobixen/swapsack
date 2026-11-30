@@ -168,6 +168,12 @@ automatically from git tags (PEP 440 / SemVer).
   against a real transaction mined after NU7. No v5 transaction has been
   broadcast by swapsack yet.
 
+- **`withdraw-liquidity` no longer sends a withdraw the network will
+  refuse.** While THORChain (or Maya) has liquidity actions paused or the
+  pool's chain halted, a withdraw fails on-chain and its fee is spent; on
+  2026-11-30 THORChain had paused them all. It is now refused up front,
+  naming the reason, before the keystore is opened.
+
 - **A service that says it is down is no longer reported as "rate-limited".**
   When a server answers that it is unavailable and says why (such as
   Chainflip's quote API, down for maintenance since its November 2026

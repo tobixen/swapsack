@@ -26,7 +26,8 @@ rebalance). In exchange you must source and hold the protocol asset
   since followed (`ARB.ETH`, `ARB.USDC`); a symmetric RUNE add has not.
 - **THORChain LP is currently paused (`PAUSELP`, checked 2026-07-05).** A RUNE
   symmetric add is refunded today; the existing `lp_deposit_pause_reason` gate
-  refuses it. **Maya is OPEN**, so an asset+CACAO add works now.
+  refuses it. `PAUSELP` also refuses withdraws (`require_lp_withdraw_open`
+  checks before any trigger is sent). **Maya is OPEN**, so an asset+CACAO add works now.
 
 ## Mechanics
 

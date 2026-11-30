@@ -203,8 +203,10 @@ def lp_deposit_pause_reason(mimir: dict, pool: str) -> str | None:
     """The mimir key pausing LP *deposits* for ``pool``, or None if open.
 
     THORChain refunds add-liquidity deposits while any of these are set, so the
-    caller should abort before broadcasting. Withdrawals stay open so LPs can
-    exit. ``pool`` is e.g. ``TRON.TRX``; the per-pool key uses ``-`` for ``.``.
+    caller should abort before broadcasting. ``pool`` is e.g. ``TRON.TRX``; the
+    per-pool key uses ``-`` for ``.``. Withdraws are a separate question, see
+    :func:`require_lp_withdraw_open`: ``PAUSELPDEPOSIT-*`` leaves them open,
+    but ``PAUSELP``/``PAUSELP<chain>`` refuse them too.
     """
     chain = pool.split(".", 1)[0]
     for key in (
@@ -215,6 +217,38 @@ def lp_deposit_pause_reason(mimir: dict, pool: str) -> str | None:
         if int(mimir.get(key, 0) or 0) >= 1:
             return key
     return None
+
+
+def require_lp_withdraw_open(thorchain: ThorchainLike, chain: str) -> None:
+    """Abort unless ``thorchain`` would accept an LP withdraw for ``chain``.
+
+    The node refuses a withdraw "while chain is halted or paused LP actions"
+    (thornode ``handler_withdraw.go``), and the trigger's fee is spent all the
+    same. Where ``inbound_addresses`` reports ``chain_lp_actions_paused``
+    (THORChain), that flag is the node's own verdict; where it does not (Maya),
+    the ``PAUSELP``/``PAUSELP<chain>`` mimir keys stand in for it.
+    """
+    network = _network_name(thorchain)
+    status = thorchain.inbound_addresses().get(chain)
+    if status is None:
+        raise SwapAborted(f"{chain} is not listed by {network}'s inbound addresses")
+    reasons = []
+    if status.halted:
+        reasons.append(f"the {chain} chain is halted")
+    if status.lp_actions_paused:
+        reasons.append(f"LP actions paused for {chain}")
+    elif status.lp_actions_paused is None:
+        mimir = thorchain.mimir()
+        reasons += [
+            f"LP actions paused (mimir {key})"
+            for key in ("PAUSELP", f"PAUSELP{chain}")
+            if int(mimir.get(key, 0) or 0) >= 1
+        ]
+    if reasons:
+        raise SwapAborted(
+            f"{network} refuses LP withdraws now ({'; '.join(reasons)}); the "
+            f"trigger would fail and its fee would be spent. Not broadcasting."
+        )
 
 
 class SwapSource(Protocol):
@@ -358,7 +392,8 @@ def prepare_liquidity(
     if not status.address:
         raise SwapAborted(f"no inbound vault address for {adapter.chain}")
     # An add-liquidity deposit (memo "+:POOL") is refunded minus gas while LP is
-    # paused, so check the mimir toggles first. Withdrawals ("-:…") stay open.
+    # paused, so check the mimir toggles first. Withdraws ("-:…") are checked
+    # once for every route, by require_lp_withdraw_open in the CLI.
     if memo.startswith("+"):
         pool = memo.split(":")[1] if ":" in memo else ""
         reason = lp_deposit_pause_reason(thorchain.mimir(), pool)

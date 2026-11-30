@@ -46,6 +46,7 @@ from swapsack.swap import (
     SwapRequest,
     execute_swap,
     prepare_swap,
+    require_lp_withdraw_open,
 )
 from swapsack.thorchain import THORCHAIN_UNIT, asset_unit
 from swapsack.verify import DEFAULT_MAX_FEE, OP_RETURN_MAX_BYTES
@@ -2947,6 +2948,14 @@ def cmd_withdraw_liquidity(args: argparse.Namespace) -> int:
     factory = _lp_asset_factory(pool.split(".", 1)[0])
     if factory is not None and _lp_backend_refused(args, factory(args)):
         return 2
+    # Also before the keystore: a paused or halted network fails the trigger
+    # on-chain whichever side it is sent from, and the fee is spent.
+    try:
+        with _liquidity_client(args) as be:
+            require_lp_withdraw_open(be, pool.split(".", 1)[0])
+    except (SwapAborted, ValueError, *HTTP_ERRORS) as exc:
+        print(f"ABORTED: {exc}", file=sys.stderr)
+        return 1
     # Loaded once and threaded through: routing has to derive the maya1/thor1
     # address to find out which kind of position this is, and the withdraw
     # itself needs the seed again — but the user gets one passphrase prompt.

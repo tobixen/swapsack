@@ -101,6 +101,7 @@ INBOUND_ADDRESSES = [
         "halted": True,
         "global_trading_paused": False,
         "chain_trading_paused": False,
+        "chain_lp_actions_paused": True,
     },
 ]
 
@@ -196,6 +197,16 @@ def test_parse_inbound_addresses():
     assert chains["BTC"].outbound_fee == 1058
     assert chains["BTC"].tradable is True
     assert chains["TRON"].tradable is False  # halted
+    assert chains["TRON"].lp_actions_paused is True
+
+
+def test_parse_inbound_addresses_tells_an_absent_lp_flag_from_false():
+    # Maya does not report chain_lp_actions_paused: None, not "running".
+    chains = parse_inbound_addresses(
+        [{"chain": "ZEC"}, {"chain": "BTC", "chain_lp_actions_paused": False}]
+    )
+    assert chains["ZEC"].lp_actions_paused is None
+    assert chains["BTC"].lp_actions_paused is False
 
 
 def test_parse_inbound_addresses_tolerates_missing_optional_fields():
