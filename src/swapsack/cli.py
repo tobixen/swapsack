@@ -44,6 +44,7 @@ from swapsack.swap import (
     Prepared,
     SwapAborted,
     SwapRequest,
+    TxFailed,
     execute_swap,
     prepare_swap,
     require_lp_withdraw_open,
@@ -3841,6 +3842,11 @@ def _confirm_and_execute_symmetric(
             "the protocol refunds an unpaired leg once its window expires; wait "
             "for that before re-running, or the refund and a retry will collide",
         )
+        return 1
+    except TxFailed as exc:
+        # The protocol leg went into a block and failed there; the asset leg
+        # was therefore never sent.
+        print(f"BROADCAST FAILED (asset leg not sent): {exc}", file=sys.stderr)
         return 1
     except (BroadcastError, *HTTP_ERRORS) as exc:
         print(f"BROADCAST FAILED (nothing was sent): {exc}", file=sys.stderr)

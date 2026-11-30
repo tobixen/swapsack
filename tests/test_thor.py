@@ -91,3 +91,145 @@ def test_default_node_is_not_a_retired_host():
     assert "ninerealms.com" not in DEFAULT_THORNODE
     assert DEFAULT_THORNODE != "https://thornode.thorchain.network"
     assert DEFAULT_THORNODE.startswith("https://")
+
+
+# --- broadcast waits for the block result ---------------------------------
+#
+# A THORChain/Maya node accepts a tx into its mempool (BROADCAST_MODE_SYNC,
+# code 0) before it runs. A MsgDeposit can then fail inside its block — on
+# 2026-11-30 two LP withdraw triggers did, with code 99 "unable to withdraw
+# liquidity while chain is halted or paused LP actions" — and the fee is still
+# charged. Reporting the mempool acceptance as "BROADCAST" hid that.
+
+TXHASH = "3BCB36A1CBAADAAB15768680663692DC1EE3589A1E6D41E3662BF54F163AC7A3"
+
+
+class _Resp:
+    def __init__(self, status_code, payload):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = str(payload)
+
+    def json(self):
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+SYNC_OK = _Resp(200, {"tx_response": {"code": 0, "txhash": TXHASH}})
+NOT_YET = _Resp(404, {"code": 5, "message": f"tx not found: {TXHASH}"})
+
+
+def _included(code, raw_log=""):
+    return _Resp(
+        200,
+        {
+            "tx_response": {
+                "txhash": TXHASH,
+                "height": "28899638",
+                "code": code,
+                "raw_log": raw_log,
+            }
+        },
+    )
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    import swapsack.chains.cosmos as cosmos
+    import swapsack.net as net
+
+    monkeypatch.setattr(cosmos.time, "sleep", lambda s: None)
+    monkeypatch.setattr(net.time, "sleep", lambda s: None)
+
+
+def test_broadcast_waits_for_the_block_and_returns_the_hash(no_wait):
+    from conftest import FakeSession
+
+    adapter = ThorAdapter()
+    adapter._session = session = FakeSession(SYNC_OK, NOT_YET, _included(0))
+    assert adapter.broadcast(["eA=="]) == TXHASH
+    assert len(session.posts) == 1
+    assert len(session.gets) == 2
+    assert session.gets[-1].endswith(f"/cosmos/tx/v1beta1/txs/{TXHASH}")
+
+
+def test_broadcast_raises_when_the_tx_failed_in_its_block(no_wait):
+    from conftest import FakeSession
+    from swapsack.swap import BroadcastError, TxFailed
+
+    log = (
+        "failed to execute message; message index: 0: unable to withdraw "
+        "liquidity while chain is halted or paused LP actions: internal error"
+    )
+    adapter = ThorAdapter()
+    adapter._session = FakeSession(SYNC_OK, _included(99, log))
+    with pytest.raises(TxFailed) as exc:
+        adapter.broadcast(["eA=="])
+    assert isinstance(exc.value, BroadcastError)  # existing handlers catch it
+    assert exc.value.txid == TXHASH
+    text = str(exc.value)
+    assert "code 99" in text and "paused LP actions" in text
+    assert "fee" in text  # the user paid for it, and must be told
+
+
+def test_broadcast_stops_waiting_without_calling_it_a_failure(
+    no_wait, monkeypatch, capsys
+):
+    import itertools
+
+    import swapsack.chains.cosmos as cosmos
+    from conftest import FakeSession
+
+    clock = itertools.count(0, 5.0)
+    monkeypatch.setattr(cosmos.time, "monotonic", lambda: next(clock))
+    adapter = ThorAdapter()
+    adapter._session = FakeSession(SYNC_OK, *[NOT_YET] * 50)
+    assert adapter.broadcast(["eA=="]) == TXHASH
+    assert "not in a block yet" in capsys.readouterr().err
+
+
+def test_broadcast_wait_survives_an_unreachable_node(no_wait, capsys):
+    import niquests
+
+    from conftest import FakeSession
+
+    down = niquests.exceptions.ConnectionError("node gone")
+    adapter = ThorAdapter()
+    adapter._session = FakeSession(SYNC_OK, *[down] * 50)
+    # The tx is out; failing to look it up afterwards is not a failed tx.
+    assert adapter.broadcast(["eA=="]) == TXHASH
+    assert "could not check" in capsys.readouterr().err
+
+
+def test_broadcast_wait_gives_up_at_once_on_an_unexpected_status(no_wait, capsys):
+    # Only a 404 means "not in a block yet". A node that does not index txs
+    # answers otherwise; waiting out the deadline and then claiming the tx
+    # "may still fail" would be both slow and wrong.
+    from conftest import FakeSession
+
+    adapter = ThorAdapter()
+    adapter._session = session = FakeSession(
+        SYNC_OK, _Resp(501, {"message": "transaction indexing is disabled"})
+    )
+    assert adapter.broadcast(["eA=="]) == TXHASH
+    assert len(session.gets) == 1  # asked once, not polled to the deadline
+    err = capsys.readouterr().err
+    assert "could not check" in err and "501" in err
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [_Resp(200, {"tx_response": None}), _Resp(200, ValueError("not json"))],
+)
+def test_broadcast_wait_survives_an_unreadable_answer(no_wait, capsys, answer):
+    from conftest import FakeSession
+
+    adapter = ThorAdapter()
+    adapter._session = FakeSession(SYNC_OK, answer)
+    assert adapter.broadcast(["eA=="]) == TXHASH
+    assert "could not check" in capsys.readouterr().err

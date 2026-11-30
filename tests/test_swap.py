@@ -1002,6 +1002,25 @@ def test_symmetric_execute_leaves_nothing_out_when_the_first_leg_fails():
     assert not isinstance(excinfo.value, PartialSymmetricAdd)
 
 
+def test_symmetric_execute_sends_no_asset_leg_after_a_failed_protocol_tx():
+    # TxFailed: the protocol leg is in a block but failed. The asset leg must
+    # not follow, and it is not a partial add.
+    from swapsack.swap import PartialSymmetricAdd, TxFailed, execute_symmetric_liquidity
+
+    asset_adapter, protocol_adapter = FakeAssetAdapter(), FakeCosmosAdapter()
+    protocol_adapter.broadcast_error = TxFailed("MAYA", "AB" * 32, 99, "paused")
+    asset_adapter.broadcast = lambda raws: pytest.fail("asset leg sent")
+    p = make_symmetric(asset_adapter=asset_adapter, protocol_adapter=protocol_adapter)
+    with pytest.raises(TxFailed) as excinfo:
+        execute_symmetric_liquidity(
+            p,
+            asset_adapter=asset_adapter,
+            protocol_adapter=protocol_adapter,
+            confirm=True,
+        )
+    assert not isinstance(excinfo.value, PartialSymmetricAdd)
+
+
 # --- CACAO-only (protocol-side) liquidity and the CACAO Pool -----------------
 #
 # Both are a single native MsgDeposit, so the money-sensitive parts are the

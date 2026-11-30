@@ -6763,3 +6763,21 @@ def test_add_liquidity_utxo_makes_no_position_lookup(monkeypatch):
     assert seen["queried"] == []
     (kwargs,) = seen["prepared"]
     assert {u.address for u in kwargs["scanned_utxos"]} == {OTHER, HOLDER}
+
+
+def test_symmetric_add_whose_protocol_leg_failed_in_its_block(monkeypatch, capsys):
+    """The protocol leg is on-chain but failed, fee charged; the asset leg was
+    never sent. Neither "nothing was sent" nor a partial add."""
+    import swapsack.swap as swap
+    from swapsack.swap import TxFailed
+
+    def fail(*a, **kw):
+        raise TxFailed("MAYA", "AB" * 32, 99, "paused LP actions")
+
+    monkeypatch.setattr(swap, "execute_symmetric_liquidity", fail)
+    prepared = SimpleNamespace(problems=[])
+    args = SimpleNamespace(confirm=True, yes=True)
+    assert cli._confirm_and_execute_symmetric(prepared, None, None, args) == 1
+    err = capsys.readouterr().err
+    assert "asset leg not sent" in err and "fee was charged" in err
+    assert "nothing was sent" not in err and "PARTIAL" not in err

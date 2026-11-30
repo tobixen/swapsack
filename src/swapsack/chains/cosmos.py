@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import sys
+import time
 
 from bitcoinlib.encoding import hash160
 from bitcoinlib.keys import HDKey
@@ -30,7 +32,7 @@ from swapsack.bech32 import bech32_decode, bech32_encode
 from swapsack.chains import cosmos_tx
 from swapsack.chains.base import BalanceReport
 from swapsack.net import HTTP_ERRORS, HttpClient
-from swapsack.swap import BroadcastError, Prepared
+from swapsack.swap import BroadcastError, Prepared, TxFailed
 from swapsack.verify import (
     CosmosDepositPlan,
     CosmosSendPlan,
@@ -86,6 +88,12 @@ class BuiltCosmosTx:
     chain_id: str
     account_number: int
     private_key: bytes
+
+
+# A THORChain/Maya block is ~6 s; a tx accepted into the mempool is normally in
+# the next one or two.
+BLOCK_WAIT_SECONDS = 30.0
+BLOCK_POLL_SECONDS = 2.0
 
 
 class CosmosAdapter(HttpClient):
@@ -363,4 +371,54 @@ class CosmosAdapter(HttpClient):
                     f"{result.get('raw_log')}"
                 )
             txhash = result.get("txhash", "")
+            self._await_block(txhash)
         return txhash
+
+    def _await_block(self, txhash: str) -> None:
+        """Wait for ``txhash`` to land in a block; raise if it failed there.
+
+        BROADCAST_MODE_SYNC only reports mempool acceptance. A MsgDeposit can
+        still fail when it runs (a withdraw while LP actions are paused: code
+        99), fee charged. Not finding it in time, or not getting a usable
+        answer, is reported but not raised: the tx is out either way. Only a
+        404 means "not in a block yet" (both default nodes answer that way);
+        any other status is a node that cannot tell, so stop asking.
+        """
+        url = f"{self.node_url}/cosmos/tx/v1beta1/txs/{txhash}"
+        deadline = time.monotonic() + BLOCK_WAIT_SECONDS
+
+        def cannot_check(why: object) -> None:
+            print(
+                f"note: could not check whether {txhash} succeeded ({why}); "
+                f"look it up before acting on it",
+                file=sys.stderr,
+            )
+
+        while True:
+            try:
+                resp = self._get(url)
+            except HTTP_ERRORS as exc:
+                cannot_check(exc)
+                return
+            if resp.status_code == 200:
+                try:
+                    result = resp.json()["tx_response"]
+                    code = result.get("code", 0)
+                    log = result.get("raw_log")
+                except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                    cannot_check(f"unreadable answer: {exc!r}")
+                    return
+                if code:
+                    raise TxFailed(self.chain, txhash, code, log)
+                return
+            if resp.status_code != 404:
+                cannot_check(f"HTTP {resp.status_code}")
+                return
+            if time.monotonic() >= deadline:
+                print(
+                    f"note: {txhash} is not in a block yet after "
+                    f"{BLOCK_WAIT_SECONDS:.0f}s; it may still fail there",
+                    file=sys.stderr,
+                )
+                return
+            time.sleep(BLOCK_POLL_SECONDS)

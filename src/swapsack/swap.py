@@ -129,6 +129,22 @@ class BroadcastError(RuntimeError):
     """
 
 
+class TxFailed(BroadcastError):
+    """The tx went into a block but failed there: on-chain, fee charged.
+
+    Unlike its parent, this is not "nothing was sent" — the network fee is
+    gone and the tx can be looked up by ``txid``; only its effect did not
+    happen.
+    """
+
+    def __init__(self, chain: str, txid: str, code: object, log: str) -> None:
+        super().__init__(
+            f"{chain} tx {txid} FAILED in its block (code {code}): {log} — "
+            f"the network fee was charged, nothing else happened"
+        )
+        self.txid = txid
+
+
 @dataclasses.dataclass(frozen=True)
 class SwapRequest:
     from_asset: str

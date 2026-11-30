@@ -174,6 +174,12 @@ automatically from git tags (PEP 440 / SemVer).
   2026-11-30 THORChain had paused them all. It is now refused up front,
   naming the reason, before the keystore is opened.
 
+- **A RUNE or CACAO transaction that failed is no longer reported as
+  sent.** The node accepts a transaction before running it, and it can still
+  fail in its block with the fee charged, as the withdraws above did. After
+  broadcasting, swapsack now waits for the block (up to 30 seconds) and says
+  `BROADCAST FAILED` with the node's reason when it failed.
+
 - **A service that says it is down is no longer reported as "rate-limited".**
   When a server answers that it is unavailable and says why (such as
   Chainflip's quote API, down for maintenance since its November 2026
