@@ -147,14 +147,18 @@ def _note(reasons: list[str] | None, reason: str) -> None:
         reasons.append(reason)
 
 
+def mayanode_url() -> str:
+    """The Maya node every Maya request goes to (``$SWAPSACK_MAYANODE``)."""
+    return os.environ.get("SWAPSACK_MAYANODE") or DEFAULT_MAYANODE
+
+
 def default_backends() -> list[Backend]:
     """The thornode-style backends (used directly by LP/status/balance, which
     speak the thornode API; swap routing adds CoW via :func:`swap_backends`)."""
     thornode = os.environ.get("SWAPSACK_THORNODE") or DEFAULT_BASE_URLS
-    mayanode = os.environ.get("SWAPSACK_MAYANODE") or DEFAULT_MAYANODE
     return [
         Backend("thorchain", ThorchainClient(thornode)),
-        Backend("maya", ThorchainClient(mayanode, path_prefix="mayachain")),
+        Backend("maya", ThorchainClient(mayanode_url(), path_prefix="mayachain")),
     ]
 
 

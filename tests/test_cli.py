@@ -172,22 +172,107 @@ def test_market_comparison_shows_gain_when_pool_favours_you(monkeypatch):
     assert "gain" in lines[2]
 
 
+def _patch_maya_pools(monkeypatch, pools=None):
+    """Maya's pool list as the CACAO yardstick sees it: 1 CACAO = 0.0001 ZEC
+    (CACAO side in 1e10 base units). BTC.BTC is the DEEPER pool and implies a
+    different price (1 CACAO = 0.0000005 BTC), so a test whose swap trades in
+    BTC.BTC only gets the ZEC numbers if that pool really was excluded."""
+    import swapsack.cli as cli
+    from swapsack.thorchain import PoolDepth, ThorchainClient
+
+    cli._protocol_pools.cache_clear()
+    if pools is None:
+        pools = [
+            PoolDepth("BTC.BTC", 10 * 10**8, 20_000_000 * 10**10, "Available"),
+            PoolDepth("ZEC.ZEC", 1_000 * 10**8, 10_000_000 * 10**10, "Available"),
+        ]
+
+    class _Seen(list):
+        retries: list[int]
+
+    seen = _Seen()
+    seen_retries: list[int] = []
+
+    def fake_pools(self):
+        seen.append(self.path_prefix)
+        seen_retries.append(self._retries)
+        if isinstance(pools, Exception):
+            raise pools
+        return pools
+
+    monkeypatch.setattr(ThorchainClient, "pools", fake_pools)
+    seen.retries = seen_retries
+    return seen
+
+
 def test_market_comparison_scales_cacao_output_by_1e10(monkeypatch):
     from swapsack.cli import _market_comparison
 
+    _patch_maya_pools(monkeypatch)
     _patch_feed(
         monkeypatch,
         {
             "bitcoin": {"usd": 60000.0, "eur": 55000.0},
-            "cacao": {"usd": 0.1, "eur": 0.09},
+            "zcash": {"usd": 1000.0, "eur": 900.0},
         },
     )
-    # 1 BTC in; quoted 590_000 CACAO out in 1e10 base units (5.9e15). market =
-    # 1*60000/0.1 = 600_000 CACAO; loss = 10_000 CACAO. If the output were mis-
+    # CACAO = 0.0001 ZEC = $0.1 (BTC.BTC is this swap's own pool, so ZEC is
+    # the yardstick). 1 BTC in; quoted 590_000 CACAO out in 1e10 base units
+    # (5.9e15). market = 60000/0.1 = 600_000 CACAO; loss = 10_000 CACAO. Mis-
     # divided by 1e8 it would read 59_000_000 CACAO -> a bogus huge "gain".
     lines = _market_comparison("BTC", "CACAO", 100_000_000, 5_900_000_000_000_000)
     assert "600000.00000000 CACAO at spot" in lines[1]
     assert "loss" in lines[2]
+
+
+def test_market_comparison_values_cacao_via_another_maya_pool(monkeypatch):
+    """CACAO has no live public price, so it is valued from Maya's own pools —
+    but never from the pool the swap trades in, which would only measure that
+    pool against itself. The header says which pool stood in."""
+    from swapsack.cli import _market_comparison
+
+    seen = _patch_maya_pools(monkeypatch)
+    _patch_feed(
+        monkeypatch,
+        {
+            "bitcoin": {"usd": 50000.0, "eur": 45000.0},
+            "zcash": {"usd": 1000.0, "eur": 900.0},
+        },
+    )
+    # 10000 CACAO at $0.1 (via ZEC) = $1000 = 0.02 BTC at $50k.
+    lines = _market_comparison("CACAO", "BTC", 10_000 * 10**10, 1_960_000)
+    assert seen == ["mayachain"]
+    assert lines[0] == "Market: (CoinGecko; CACAO via Maya ZEC.ZEC pool)"
+    assert "0.02000000 BTC at spot" in lines[1]
+    assert "200 bps" in lines[1]  # quoted 0.0196 BTC: 2% under market
+
+
+def test_market_comparison_drops_out_when_maya_pools_are_unreachable(monkeypatch):
+    import niquests
+
+    from swapsack.cli import _market_comparison
+
+    _patch_maya_pools(monkeypatch, niquests.exceptions.ConnectionError("down"))
+    _patch_feed(monkeypatch, {"bitcoin": {"usd": 50000.0}})
+    assert _market_comparison("CACAO", "BTC", 10**10, 1) is None
+
+
+def test_the_cacao_yardstick_is_fetched_once_without_retries(monkeypatch):
+    """A courtesy price line must not stall a swap: no retry/backoff on the
+    pool list, and one request per process even when it failed."""
+    import niquests
+
+    from swapsack.cli import _price_refs
+
+    seen = _patch_maya_pools(monkeypatch)
+    _price_refs(("CACAO",))
+    _price_refs(("CACAO",), avoid_pools=("BTC.BTC",))
+    assert seen == ["mayachain"] and seen.retries == [0]
+
+    seen = _patch_maya_pools(monkeypatch, niquests.exceptions.ConnectionError("x"))
+    assert _price_refs(("CACAO",)) == {}
+    assert _price_refs(("CACAO",)) == {}
+    assert seen == ["mayachain"]  # the failure is remembered too
 
 
 def test_swap_confirm_and_target():
@@ -6942,3 +7027,48 @@ def test_symmetric_add_whose_protocol_leg_failed_in_its_block(monkeypatch, capsy
     err = capsys.readouterr().err
     assert "asset leg not sent" in err and "fee was charged" in err
     assert "nothing was sent" not in err and "PARTIAL" not in err
+
+
+def test_a_cacao_fee_is_priced_through_maya_pools(monkeypatch):
+    import swapsack.cli as cli
+
+    cli._eur_price.cache_clear()
+    _patch_maya_pools(monkeypatch)
+    # Deepest priced pool is ZEC: 1 CACAO = 0.0001 ZEC; ZEC at €900 -> €0.09.
+    monkeypatch.setattr(_FakeFeed, "prices", {"zcash": {"eur": 900.0}})
+    assert cli._eur_suffix(100.0, "CACAO", price_check=True) == " (~€9.00)"
+    cli._eur_price.cache_clear()
+
+
+def test_the_balance_sheet_values_cacao_through_maya_pools(monkeypatch):
+    import swapsack.cli as cli
+    from swapsack.report import Row
+
+    _patch_maya_pools(monkeypatch)
+    monkeypatch.setattr(
+        _FakeFeed, "prices", {"bitcoin": {"eur": 50_000.0}, "zcash": {"eur": 900.0}}
+    )
+    args = build_parser().parse_args(["balance"])
+    _unit, prices = cli._sheet_prices(
+        args,
+        [
+            Row(label="BTC", amount=1.0, asset="BTC"),
+            Row(label="CACAO", amount=1.0, asset="CACAO"),
+        ],
+    )
+    # No swap pool to avoid, so the deepest pool (BTC.BTC) is the yardstick:
+    # 10 BTC / 20_000_000 CACAO * €50_000 = €0.025.
+    assert prices == {"BTC": 50_000.0, "CACAO": pytest.approx(0.025)}
+
+
+def test_no_price_check_asks_maya_for_no_pools_either(monkeypatch):
+    import swapsack.cli as cli
+    from swapsack.report import Row
+
+    seen = _patch_maya_pools(monkeypatch)
+    args = build_parser().parse_args(["balance", "--no-price-check"])
+    assert cli._sheet_prices(args, [Row(label="CACAO", amount=1.0, asset="CACAO")]) == (
+        None,
+        {},
+    )
+    assert seen == []

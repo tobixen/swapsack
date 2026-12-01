@@ -23,7 +23,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -56,6 +56,7 @@ from swapsack.verify import DEFAULT_MAX_FEE, OP_RETURN_MAX_BYTES
 
 if TYPE_CHECKING:  # types only — the chain adapters stay lazily imported below
     from swapsack.chains.base import TxEntry, TxSummary
+    from swapsack.pricefeed import PriceRef
     from swapsack.verify import DecodedVaultSwap
 
 # The finest base unit across all supported assets (CACAO's 1e10) — the
@@ -685,13 +686,13 @@ def _sheet_prices(  # noqa: ANN202 (tuple[pricefeed.Unit | None, dict[str, float
     a single lookup tells a third party the whole list of assets this IP holds.
     A feed that fails costs the user the value column and nothing else.
     """
-    from swapsack.pricefeed import COINGECKO_IDS, PriceFeed, unit_for
+    from swapsack.pricefeed import PriceFeed, unit_for
 
     if not getattr(args, "price_check", True):
         return None, {}
     unit = unit_for(getattr(args, "unit", "EUR"))
-    ids = {row.asset: COINGECKO_IDS.get(row.asset) for row in rows if row.asset}
-    wanted = sorted({coin_id for coin_id in ids.values() if coin_id})
+    refs = _price_refs({row.asset for row in rows if row.asset})
+    wanted = sorted({cid for ref in refs.values() for cid in ref.coin_ids})
     if not wanted:
         return unit, {}
     try:
@@ -702,11 +703,69 @@ def _sheet_prices(  # noqa: ANN202 (tuple[pricefeed.Unit | None, dict[str, float
     except (*HTTP_ERRORS, OSError, KeyError, ValueError, TypeError) as exc:
         print(f"price lookup failed ({exc}); showing amounts only", file=sys.stderr)
         return None, {}
-    return unit, {
-        asset: spot[coin_id][unit.vs]
-        for asset, coin_id in ids.items()
-        if coin_id in spot and unit.vs in spot[coin_id]
-    }
+    prices = {}
+    for asset, ref in refs.items():
+        try:
+            prices[asset] = ref.price(spot, unit.vs)
+        except KeyError:  # stale or unknown at the feed: leave it unpriced
+            continue
+    return unit, prices
+
+
+@functools.cache
+def _protocol_pools(prefix: str):  # noqa: ANN202 (tuple[PoolDepth, ...] | None)
+    """The network's pool list for pricing, or None. Once per process.
+
+    A courtesy lookup on a money path: no retries or backoff (a dead node
+    must not stall a swap twice over), and a failure is remembered as well.
+    Only Maya prices anything this way; its node is the quote backend's.
+    """
+    from swapsack.backends import mayanode_url
+    from swapsack.thorchain import ThorchainClient
+
+    try:
+        with ThorchainClient(
+            mayanode_url(), path_prefix=prefix, timeout=5.0, retries=0
+        ) as client:
+            return tuple(client.pools())
+    except (*HTTP_ERRORS, OSError, KeyError, ValueError, TypeError):
+        return None
+
+
+def _price_refs(
+    keys: Iterable[str], *, avoid_pools: Iterable[str] = ()
+) -> dict[str, PriceRef]:
+    """``{wallet key: PriceRef}`` for every key that can be priced at all.
+
+    A key with a public price maps straight to it. A pool-priced one (CACAO)
+    costs one request for its protocol's pool list, valued against the
+    deepest pool not in ``avoid_pools``; if that request fails the key is
+    simply left out, like any other unpriceable asset. Only ever called once
+    the user's --price-check has been honoured.
+    """
+    from swapsack.pricefeed import COINGECKO_IDS, POOL_PRICED, PriceRef, pool_price_ref
+
+    refs: dict[str, PriceRef] = {}
+    for key in keys:
+        if key in COINGECKO_IDS:
+            refs[key] = PriceRef(COINGECKO_IDS[key])
+            continue
+        if key not in POOL_PRICED:
+            continue
+        prefix, decimals = POOL_PRICED[key]
+        pools = _protocol_pools(prefix)
+        if pools is None:
+            continue
+        ids_by_pool = {ASSET[k]: cid for k, cid in COINGECKO_IDS.items() if k in ASSET}
+        ref = pool_price_ref(
+            pools,
+            ids_by_pool,
+            protocol_decimals=decimals,
+            exclude=frozenset(avoid_pools),
+        )
+        if ref is not None:
+            refs[key] = ref
+    return refs
 
 
 def _token_pool_assets(adapter) -> list[str]:  # noqa: ANN001 (ChainAdapter)
@@ -1346,6 +1405,7 @@ def _market_comparison(
     """
     from swapsack.pricefeed import (
         COINGECKO_IDS,
+        POOL_PRICED,
         SOURCE,
         PriceFeed,
         loss_amount,
@@ -1353,28 +1413,39 @@ def _market_comparison(
         market_out,
     )
 
-    id_from = COINGECKO_IDS.get(from_key)
-    id_to = COINGECKO_IDS.get(to_key)
-    if not id_from or not id_to:
+    priceable = COINGECKO_IDS.keys() | POOL_PRICED.keys()
+    if from_key not in priceable or to_key not in priceable:
+        return None
+    refs = _price_refs((from_key, to_key), avoid_pools=(ASSET[from_key], ASSET[to_key]))
+    if from_key not in refs or to_key not in refs:
         return None
     try:
         with PriceFeed() as feed:
-            prices = feed.spot([id_from, id_to], vs=("usd", "eur"))
+            prices = feed.spot(
+                [*refs[from_key].coin_ids, *refs[to_key].coin_ids], vs=("usd", "eur")
+            )
+        refs = {k: ref.resolve(prices, "usd") for k, ref in refs.items()}
         market = market_out(
             amount_units / asset_unit(ASSET[from_key]),
-            prices[id_from]["usd"],
-            prices[id_to]["usd"],
+            refs[from_key].price(prices, "usd"),
+            refs[to_key].price(prices, "usd"),
         )
     except (*HTTP_ERRORS, KeyError, ValueError, ZeroDivisionError):
         return None
     quoted = quoted_out_units / asset_unit(ASSET[to_key])
     bps = loss_vs_market_bps(quoted, market)
+    source = SOURCE + "".join(
+        f"; {key} via Maya {ref.via} pool" for key, ref in refs.items() if ref.via
+    )
     lines = [
-        f"Market: ({SOURCE})",
+        f"Market: ({source})",
         f"  ~{market:.8f} {to_key} at spot"
         f"  ->  ~{bps:.0f} bps total vs market (fees+slip+spread)",
     ]
-    eur_out = prices.get(id_to, {}).get("eur")
+    try:
+        eur_out = refs[to_key].price(prices, "eur")
+    except KeyError:
+        eur_out = None
     if eur_out:
         loss_eur = loss_amount(quoted, market) * eur_out
         if loss_eur >= 0:
@@ -1396,15 +1467,15 @@ def _eur_price(asset_key: str) -> float | None:
     spend fail. Cached because a single command may price several fees, and a
     hot wallet should not stall on a courtesy lookup.
     """
-    from swapsack.pricefeed import COINGECKO_IDS, PriceFeed
+    from swapsack.pricefeed import PriceFeed
 
-    coin_id = COINGECKO_IDS.get(asset_key)
-    if not coin_id:
+    ref = _price_refs((asset_key,)).get(asset_key)
+    if ref is None:
         return None
     try:
         with PriceFeed(timeout=5.0) as feed:
-            prices = feed.spot([coin_id], vs=("eur",))
-        price = prices[coin_id]["eur"]
+            prices = feed.spot(list(ref.coin_ids), vs=("eur",))
+        price = ref.price(prices, "eur")
     # Deliberately broad: this is a courtesy line on a money path, so *nothing*
     # from the feed (transport, DNS, a malformed body) may reach the caller.
     except (*HTTP_ERRORS, OSError, KeyError, ValueError, TypeError):

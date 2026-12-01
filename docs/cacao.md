@@ -36,8 +36,11 @@ destination, so neither is rediscovered mid-money-path. It mirrors
   dest; pool is deep).
 - **Destination (`--to CACAO`) is done** — a `MAYA.CACAO` `ASSET` entry, a
   `maya1` bech32 `--dest` rule (charset, length **and** — since the
-  checksum-aware validator landed — the bech32 checksum), a CoinGecko id
-  (`cacao`), **and** the decimals fix below.
+  checksum-aware validator landed — the bech32 checksum), a market price
+  (originally CoinGecko's `cacao`; that id froze on 2026-07-19 when the coin
+  went inactive there, so CACAO is now valued from Maya's deepest
+  externally-priced pool, see `pricefeed.pool_price_ref`), **and** the
+  decimals fix below.
 - **The full wallet side is a RUNE-class effort**, not a UTXO one — a Cosmos-SDK
   chain adapter with protobuf `MsgSend` / `MsgDeposit` signing. Tractable (no
   exotic-signature blocker like Zcash), but a meaningful chunk + a new

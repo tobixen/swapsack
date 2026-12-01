@@ -6,12 +6,16 @@ from conftest import FakeResponse, FakeSession
 from swapsack.net import RateLimited
 from swapsack.pricefeed import (
     COINGECKO_IDS,
+    MAX_PRICE_AGE,
     PriceFeed,
+    PriceRef,
     loss_amount,
     loss_vs_market_bps,
     market_out,
     parse_prices,
+    pool_price_ref,
 )
+from swapsack.thorchain import PoolDepth
 
 
 def test_parse_prices_keeps_every_currency():
@@ -69,7 +73,6 @@ def test_tokens_map_to_the_underlying_asset_regardless_of_chain():
     assert COINGECKO_IDS["USDT-AVAX"] == "tether"
     assert COINGECKO_IDS["DASH"] == "dash"
     assert COINGECKO_IDS["ZEC"] == "zcash"
-    assert COINGECKO_IDS["CACAO"] == "cacao"
     assert COINGECKO_IDS["RUNE"] == "thorchain"
     # Avalanche's native coin is "avalanche-2", NOT "avalanche" (a different,
     # defunct coin) — a wrong id silently drops the market line rather than
@@ -104,3 +107,128 @@ def test_the_price_feed_opts_out_of_retrying():
     # The declaration behind the test above: retries are the mechanism, and a
     # subclass that quietly inherits DEFAULT_RETRIES reintroduces the stall.
     assert PriceFeed()._retries == 0
+
+
+def test_a_stale_price_is_no_price():
+    """CoinGecko kept serving CACAO at its 2026-07-19 value for months after
+    the coin went inactive; the frozen $0.123 against Maya's live $0.090 made a
+    17 bps swap read as ~2700 bps "vs market". A price that has stopped moving
+    must drop the line, not mislead it."""
+    now = 1_796_000_000
+    payload = {
+        "bitcoin": {"usd": 60398, "last_updated_at": now - 60},
+        "cacao": {"usd": 0.12301, "last_updated_at": now - 135 * 86400},
+    }
+    assert parse_prices(payload, now=now) == {"bitcoin": {"usd": 60398.0}}
+
+
+def test_a_price_just_inside_the_age_limit_is_kept():
+    now = 1_796_000_000
+    payload = {"bitcoin": {"eur": 55000, "last_updated_at": now - MAX_PRICE_AGE + 1}}
+    assert parse_prices(payload, now=now) == {"bitcoin": {"eur": 55000.0}}
+
+
+def test_the_spot_lookup_asks_for_and_honours_the_update_time(monkeypatch):
+    import json
+
+    class Body:
+        status_code = 200
+        headers: dict = {}
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "bitcoin": {"usd": 1.0, "last_updated_at": 1_000_000_000},
+                "zcash": {"usd": 2.0, "last_updated_at": 1_000_000_000 + 10},
+            }
+
+    monkeypatch.setattr("swapsack.pricefeed.time.time", lambda: 1_000_000_000 + 30)
+    feed = PriceFeed()
+    session = FakeSession(Body())
+    feed._session = session  # type: ignore[assignment]
+    assert feed.spot(["bitcoin", "zcash"]) == {
+        "bitcoin": {"usd": 1.0},
+        "zcash": {"usd": 2.0},
+    }
+    assert json.dumps(session.kwargs[0]).count("include_last_updated_at") == 1
+
+
+def test_cacao_has_no_public_price_id():
+    # Delisted at CoinGecko (and inactive at CoinPaprika): any id there is a
+    # frozen number, so CACAO is valued from Maya's own pools instead.
+    assert "CACAO" not in COINGECKO_IDS
+
+
+def _pool(asset, balance_asset, balance_cacao, status="Available"):
+    return PoolDepth(asset, balance_asset, balance_cacao, status)
+
+
+MAYA_POOLS = [
+    # Maya depths on 2026-12-01 (rounded), CACAO side in 1e10 base units.
+    _pool("BTC.BTC", 2_020_311_227, 135_105_170_838_129_331),
+    _pool("ZEC.ZEC", 247_344_000_000, 230_452_630_000_000_000),
+    _pool(
+        "ETH.USDT-0XDAC17F958D2EE523A2206206994597C13D831EC7",
+        11_930_000_000_000,
+        13_192_960_000_000_000,
+    ),
+    _pool("MAYA.MAYA", 18_000, 498_100_000_000_000),
+    _pool("DOGE.DOGE", 10**15, 10**20, status="Staged"),
+]
+IDS_BY_POOL = {
+    "BTC.BTC": "bitcoin",
+    "ZEC.ZEC": "zcash",
+    "ETH.USDT-0XDAC17F958D2EE523A2206206994597C13D831EC7": "tether",
+    "DOGE.DOGE": "dogecoin",
+}
+
+
+def test_cacao_is_valued_from_the_deepest_externally_priced_pool():
+    ref = pool_price_ref(MAYA_POOLS, IDS_BY_POOL, protocol_decimals=10)
+    assert ref is not None
+    assert ref.via == "ZEC.ZEC" and ref.coin_id == "zcash"
+    # 2473.44 ZEC / 23_045_263 CACAO
+    assert ref.factor == pytest.approx(2473.44 / 23_045_263.0)
+
+
+def test_the_swap_s_own_pool_is_not_its_yardstick():
+    """Valuing CACAO through the pool a CACAO->ZEC swap trades in would only
+    measure that pool against itself: the line would show the quoted fees and
+    nothing else. The next-deepest pool gives an independent reading."""
+    ref = pool_price_ref(
+        MAYA_POOLS, IDS_BY_POOL, protocol_decimals=10, exclude={"ZEC.ZEC"}
+    )
+    assert ref is not None and ref.via == "BTC.BTC"
+    assert ref.factor == pytest.approx(20.20311227 / 13_510_517.0838129331)
+
+
+def test_an_unpriceable_or_unavailable_pool_is_never_a_yardstick():
+    # MAYA.MAYA has no external id; DOGE is deep but not Available.
+    pools = [MAYA_POOLS[3], MAYA_POOLS[4]]
+    assert pool_price_ref(pools, IDS_BY_POOL, protocol_decimals=10) is None
+
+
+def test_a_price_ref_scales_the_yardstick_price():
+    ref = PriceRef("zcash", factor=0.0001, via="ZEC.ZEC")
+    assert ref.price({"zcash": {"usd": 900.0}}, "usd") == pytest.approx(0.09)
+    assert PriceRef("bitcoin").price({"bitcoin": {"eur": 5.0}}, "eur") == 5.0
+    with pytest.raises(KeyError):
+        ref.price({"zcash": {"usd": 900.0}}, "eur")
+
+
+def test_a_stale_yardstick_falls_back_to_the_next_deepest_pool():
+    # The deepest pool is picked before the feed answers; if its price comes
+    # back stale (dropped) or missing, CACAO must not go unpriced while a
+    # shallower pool's price is live.
+    ref = pool_price_ref(MAYA_POOLS, IDS_BY_POOL, protocol_decimals=10)
+    assert ref is not None and ref.via == "ZEC.ZEC"
+    assert {"zcash", "bitcoin"} <= set(ref.coin_ids)
+    spot = {"bitcoin": {"usd": 50000.0}}  # zcash stale: absent
+    assert ref.resolve(spot, "usd").via == "BTC.BTC"
+    assert ref.price(spot, "usd") == pytest.approx(
+        50000.0 * 20.20311227 / 13_510_517.0838129331
+    )
+    with pytest.raises(KeyError):
+        ref.price({}, "usd")

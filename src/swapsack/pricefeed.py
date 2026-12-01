@@ -10,13 +10,22 @@ gets signed, so every caller treats a failure here as "just skip the line".
 
 Keyless (CoinGecko ``simple/price``). The pure helpers are kept free of I/O so
 they can be unit-tested against a recorded response.
+
+A price CoinGecko has stopped updating is treated as no price at all
+(:data:`MAX_PRICE_AGE`): it kept serving CACAO at its July 2026 value for
+months after the coin went inactive. An asset with no live public price
+(:data:`POOL_PRICED`) is instead valued from its own protocol's deepest pool
+whose other side does have one (:func:`pool_price_ref`).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import time
+from collections.abc import Collection, Iterable, Mapping
 
 from swapsack.net import HttpClient
+from swapsack.thorchain import THORCHAIN_UNIT, PoolDepth
 
 DEFAULT_COINGECKO = "https://api.coingecko.com/api/v3"
 # Human-readable name of the price source, shown in the swap/quote output header.
@@ -24,7 +33,7 @@ SOURCE = "CoinGecko"
 
 # Wallet ASSET key (the --from / --to values) -> CoinGecko coin id. Tokens map
 # to the underlying asset regardless of chain (USDT on ETH or TRON is "tether").
-# Assets absent here simply get no market line (e.g. RUNE/CACAO/synths).
+# Assets absent here (and from POOL_PRICED) simply get no market line (synths).
 COINGECKO_IDS: dict[str, str] = {
     "BTC": "bitcoin",
     "ETH": "ethereum",
@@ -34,7 +43,6 @@ COINGECKO_IDS: dict[str, str] = {
     "BCH": "bitcoin-cash",
     "DASH": "dash",
     "ZEC": "zcash",
-    "CACAO": "cacao",
     "RUNE": "thorchain",
     "BNB": "binancecoin",
     "ATOM": "cosmos",
@@ -56,6 +64,89 @@ COINGECKO_IDS: dict[str, str] = {
     "USDT-BSC": "tether",
     "USDC-BSC": "usd-coin",
 }
+
+# How old a public price may be before it counts as none. CoinGecko updates a
+# traded coin every few minutes; a day of silence means nobody is trading it.
+MAX_PRICE_AGE = 24 * 3600
+
+# Assets with no live public price, valued from their own protocol's pools:
+# wallet key -> (thornode-style path prefix, native decimals). CACAO is
+# inactive at CoinGecko and CoinPaprika alike, so Maya's pools are the market.
+POOL_PRICED: dict[str, tuple[str, int]] = {"CACAO": ("mayachain", 10)}
+
+
+@dataclasses.dataclass(frozen=True)
+class PriceRef:
+    """Where an asset's price comes from: ``factor`` × the spot of ``coin_id``.
+
+    A direct public price has factor 1; a pool-derived one reads the factor
+    off the pool named in ``via`` (whole yardstick coins per whole asset).
+    """
+
+    coin_id: str
+    factor: float = 1.0
+    via: str = ""
+    # Next-best references, tried in order when this one's spot price is
+    # missing (the feed drops stale prices): a pool-derived price has more
+    # than one usable yardstick.
+    fallbacks: tuple[PriceRef, ...] = ()
+
+    @property
+    def coin_ids(self) -> tuple[str, ...]:
+        """Every id the spot request must ask for, this one's first."""
+        return (self.coin_id, *(f.coin_id for f in self.fallbacks))
+
+    def resolve(self, spot: Mapping[str, Mapping[str, float]], vs: str) -> PriceRef:
+        """The first reference whose price ``spot`` has; KeyError if none."""
+        for ref in (self, *self.fallbacks):
+            if vs in spot.get(ref.coin_id, {}):
+                return ref
+        raise KeyError(self.coin_id)
+
+    def price(self, spot: Mapping[str, Mapping[str, float]], vs: str) -> float:
+        """The price in ``vs``; raises KeyError when the spot lacks it."""
+        ref = self.resolve(spot, vs)
+        return ref.factor * spot[ref.coin_id][vs]
+
+
+def pool_price_ref(
+    pools: Iterable[PoolDepth],
+    ids_by_pool: Mapping[str, str],
+    *,
+    protocol_decimals: int,
+    exclude: Collection[str] = (),
+) -> PriceRef | None:
+    """Value the protocol asset (CACAO) from its deepest usable pool.
+
+    Usable: Available, non-empty, with a public price for its other side, and
+    not in ``exclude``. Callers exclude the pools a swap itself trades in:
+    valuing CACAO through the very pool a CACAO->BTC swap uses would only
+    measure that pool against itself, and hide any gap to the wider market.
+    Depth is what makes a pool a good yardstick, so the deepest one wins (on
+    Maya that is ZEC or BTC, ten times the stablecoin pools).
+    """
+    usable = [
+        p
+        for p in pools
+        if p.status == "Available"
+        and p.asset in ids_by_pool
+        and p.asset not in exclude
+        and p.balance_asset > 0
+        and p.balance_protocol > 0
+    ]
+    if not usable:
+        return None
+    ranked = sorted(usable, key=lambda p: p.balance_protocol, reverse=True)
+    refs = [
+        PriceRef(
+            ids_by_pool[p.asset],
+            (p.balance_asset / THORCHAIN_UNIT)
+            / (p.balance_protocol / 10**protocol_decimals),
+            via=p.asset,
+        )
+        for p in ranked
+    ]
+    return dataclasses.replace(refs[0], fallbacks=tuple(refs[1:]))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -99,14 +190,26 @@ def unit_for(name: str) -> Unit:
         ) from None
 
 
-def parse_prices(payload: dict) -> dict[str, dict[str, float]]:
+def parse_prices(
+    payload: dict, *, now: float | None = None, max_age: float = MAX_PRICE_AGE
+) -> dict[str, dict[str, float]]:
     """Extract ``{coin_id: {currency: price}}`` from a ``simple/price`` body
-    (e.g. USD *and* EUR in one call). Malformed entries are skipped."""
-    return {
-        coin: {cur: float(price) for cur, price in v.items()}
-        for coin, v in payload.items()
-        if isinstance(v, dict)
-    }
+    (e.g. USD *and* EUR in one call). Malformed entries are skipped, and so
+    is a coin whose ``last_updated_at`` is more than ``max_age`` before
+    ``now`` (default: the current time)."""
+    if now is None:
+        now = time.time()
+    prices: dict[str, dict[str, float]] = {}
+    for coin, v in payload.items():
+        if not isinstance(v, dict):
+            continue
+        updated = v.get("last_updated_at")
+        if updated is not None and now - float(updated) > max_age:
+            continue
+        prices[coin] = {
+            cur: float(price) for cur, price in v.items() if cur != "last_updated_at"
+        }
+    return prices
 
 
 def market_out(amount_in: float, price_in: float, price_out: float) -> float:
@@ -163,6 +266,7 @@ class PriceFeed(HttpClient):
             params={
                 "ids": ",".join(sorted(set(coin_ids))),
                 "vs_currencies": ",".join(vs),
+                "include_last_updated_at": "true",
             },
         )
         resp.raise_for_status()

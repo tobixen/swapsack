@@ -14,7 +14,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, Any
 
-from swapsack.net import FailoverHttpClient
+from swapsack.net import DEFAULT_RETRIES, FailoverHttpClient
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -437,8 +437,9 @@ class ThorchainClient(FailoverHttpClient):
         client_id: str | None = None,
         timeout: float = 20.0,
         path_prefix: str = "thorchain",
+        retries: int = DEFAULT_RETRIES,
     ) -> None:
-        super().__init__(base_url, timeout=timeout)
+        super().__init__(base_url, timeout=timeout, retries=retries)
         self.path_prefix = path_prefix
         self._headers = {"x-client-id": client_id} if client_id else {}
 
@@ -534,6 +535,15 @@ class ThorchainClient(FailoverHttpClient):
         )
         resp.raise_for_status()
         return parse_pool_depth(resp.json())
+
+    def pools(self) -> list[PoolDepth]:
+        """Every pool's current depths and status, in one request."""
+        resp = self._get_with_fallback(
+            f"{self.path_prefix}/pools",
+            headers=self._headers,
+        )
+        resp.raise_for_status()
+        return [parse_pool_depth(entry) for entry in resp.json()]
 
     def mimir(self) -> dict[str, Any]:
         """Network config toggles (e.g. ``PAUSELP``); values are ints."""

@@ -710,3 +710,37 @@ def test_constants_client_builds_url():
     client._session = session
     assert client.constants() == {"int_64_values": {"X": 1}}
     assert session.gets == ["https://node.example/mayachain/constants"]
+
+
+class _PoolsResp:
+    def raise_for_status(self) -> None: ...
+
+    def json(self) -> list[dict[str, object]]:
+        return [
+            {
+                "asset": "BTC.BTC",
+                "balance_asset": "20",
+                "balance_cacao": "1000",
+                "status": "Available",
+            },
+            {
+                "asset": "DOGE.DOGE",
+                "balance_asset": "5",
+                "balance_cacao": "7",
+                "status": "Staged",
+            },
+        ]
+
+
+def test_pools_lists_every_pool_with_its_depths():
+    client = ThorchainClient("https://maya.example", path_prefix="mayachain")
+    session = FakeSession(_PoolsResp())
+    client._session = session
+    pools = client.pools()
+    assert session.gets == ["https://maya.example/mayachain/pools"]
+    assert [
+        (p.asset, p.balance_asset, p.balance_protocol, p.status) for p in pools
+    ] == [
+        ("BTC.BTC", 20, 1000, "Available"),
+        ("DOGE.DOGE", 5, 7, "Staged"),
+    ]

@@ -161,6 +161,15 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Fixed
 
+- **The "vs market" line no longer makes CACAO swaps look ruinous.**
+  CoinGecko still answered with CACAO's July 2026 price long after the coin
+  stopped trading there, so a CACAO swap costing 17 bps was reported as
+  ~2700 bps and a loss of hundreds of euros. A public price that has not
+  changed for a day is now ignored. CACAO, which no public price source
+  still covers, is valued from Maya's own deepest pool whose other asset has
+  a live price, never one the swap itself uses; the line names that pool.
+  Balances and fee estimates in CACAO use the same price.
+
 - **ZEC could not be spent after the NU7 network upgrade.** Every send,
   sweep, swap, `add-liquidity` and `withdraw-liquidity` from ZEC was rejected
   with "transaction version 4 not supported by the network upgrade Nu7".
