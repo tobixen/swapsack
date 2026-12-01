@@ -19,10 +19,9 @@ code it needs, with what each one is actually worth stated next to it.
    BSC. **`BASE.ETH` held ~11 ETH on 2026-11-11** (~2.6 on 2026-09-02), still
    too thin to swap ETH against at size; `BASE.USDC` grew to ~85k, which is
    comparable to `BSC.USDT`. See the matching bullet in *Swap backends*.
-3. **The three address forms the *shape* rules refuse** (uppercase bech32,
-   uppercase cashaddr, BCH CashTokens `z…`). A `.lower()` in the right place,
-   but see *Other known gaps* — a bare `.lower()` would wrongly start accepting
-   mixed case, which BIP-173 forbids.
+3. ~~**The three address forms the *shape* rules refuse.**~~ Done 2026-12-01:
+   uppercase bech32 and cashaddr are accepted (mixed case still refused), and
+   CashTokens `z…`/`r…` addresses are paid in their plain `q…`/`p…` form.
 
 ## Next up (priority order)
 
@@ -617,16 +616,6 @@ and released.
   anyway). Adding a chain means naming its strategy — a `_SEGWIT_HRP` /
   `_PLAIN_BECH32_HRP` / `_EVM_CHAINS` / `_BASE58CHECK_ALPHABET` entry, or
   `_NO_CHECKSUM` — and the invariant test fails if a `_RULES` entry names none.
-- **Three legitimate address forms are refused by the *shape* rules** (not the
-  checksum layer; these predate it and are unchanged by it):
-  **uppercase bech32** (`BC1QW5…` is valid per BIP-173 and is what BIP-21 QR
-  codes emit), **uppercase cashaddr** (`BITCOINCASH:QPM2…`, the spec's other
-  canonical form), and **BCH CashTokens-aware addresses** (`bitcoincash:z…`,
-  live since 2023, which receive plain BCH fine). `_B32` is `[a-z0-9]` and the
-  cashaddr rule is `[qp]`, so all three miss. Fixing the first two is roughly a
-  `.lower()` before the bech32/cashaddr rules — but do it properly: BIP-173
-  requires all-one-case, so mixed case must still be *rejected*, which a bare
-  `.lower()` would start accepting.
 - **An XRP payout can never carry a destination tag.** THORChain rejects both
   spellings that could express one: an X-address (the XRPL's own tag encoding)
   and an `address:tag` suffix each come back "unable to parse address". So

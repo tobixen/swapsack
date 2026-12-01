@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from swapsack.addresses import (
+    canonical_address,
     is_evm_chain,
     parse_payment_uri,
     validate_destination_address,
@@ -1119,8 +1120,9 @@ def _resolve_destination(
         problem = validate_destination_address(_derivable_chain(args.to_), args.dest)
         if problem:
             raise SystemExit(f"--dest: {problem}")
-        # Pay the address itself, not the URI wrapper it arrived in.
-        dest = parse_payment_uri(args.dest)[0]
+        # Pay the address itself, not the URI wrapper it arrived in, and in its
+        # canonical spelling (lowercase, plain rather than token-aware cashaddr).
+        dest = canonical_address(_derivable_chain(args.to_), args.dest)
         _dest_chain_caveats(args, dest)
         return dest
     if mnemonic is None:
@@ -1633,7 +1635,8 @@ def cmd_send(args: argparse.Namespace) -> int:
     # spend to the address inside it. A URI amount that contradicts --amount is
     # refused rather than silently resolved either way: one of the two is what
     # the payee expects, and guessing wrong is irreversible.
-    args.address, uri_params = parse_payment_uri(args.address)
+    uri_params = parse_payment_uri(args.address)[1]
+    args.address = canonical_address(chain, args.address)
     uri_amount = uri_params.get("amount")
     if uri_amount is not None and _amount_differs(uri_amount, args.amount):
         print(

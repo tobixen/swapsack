@@ -176,6 +176,17 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Fixed
 
+- **Uppercase bech32 and cashaddr addresses, and BCH CashTokens addresses,
+  are accepted.** `send` and `--dest` refused `BC1Q…` and
+  `BITCOINCASH:Q…`, the spellings BIP-21 and cashaddr QR codes carry, and
+  the token-aware `bitcoincash:z…`/`r…` form. All three now pass the same
+  checksum check; mixed case is still refused, as both specs require,
+  though not in a URI scheme (`BitcoinCash:q…`), which BIP-21 leaves
+  case-insensitive. The address is paid in lowercase, and a token-aware
+  one in its plain `q…`/`p…` form, which pays the same script. Passing it
+  through would lose funds: THORChain's cashaddr decoder reads an `r…`
+  address as P2PKH of the script hash (`z…` works only by luck), and Maya
+  has no BCH.
 - **No more minute-long stalls on a network with broken IPv6.** Every
   new connection tried each of a host's IPv6 addresses in turn, with the full
   connect timeout, before falling back to IPv4; on a network that

@@ -334,3 +334,205 @@ def test_validate_rejects_a_uri_for_the_wrong_chain():
     assert problem is not None and "litecoin" in problem.lower()
     # ...and the address inside a matching scheme still has to be plausible.
     assert validate_destination_address("BTC", "bitcoin:0xdeadbeef") is not None
+
+
+# --- letter case and CashTokens-aware cashaddr ------------------------------
+#
+# bech32/bech32m (BIP-173) and cashaddr may be written all-lowercase or
+# all-uppercase — the uppercase form is what BIP-21 / cashaddr QR codes carry,
+# because QR alphanumeric mode has no lowercase. Mixed case is invalid in both
+# specs and must stay rejected.
+
+# Every chain whose addresses are (or may be) bech32 or cashaddr.
+_ONE_CASE_CHAINS = ("BTC", "LTC", "BCH", "MAYA", "THOR", "GAIA", "ADA")
+
+
+def _one_case_vectors():
+    for chain in _ONE_CASE_CHAINS:
+        for addr in VALID[chain]:
+            # Legacy base58 is case-sensitive: upper-casing it is not the
+            # same address, so it is no part of this rule.
+            if addr.startswith(("1", "3", "L", "M")):
+                continue
+            yield chain, addr
+
+
+@pytest.mark.parametrize(("chain", "addr"), list(_one_case_vectors()))
+def test_an_all_uppercase_address_is_accepted(chain, addr):
+    assert validate_destination_address(chain, addr.upper()) is None
+
+
+def test_bip173_uppercase_vector_is_accepted():
+    # Verbatim from BIP-173's valid-address list.
+    vector = "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4"
+    assert validate_destination_address("BTC", vector) is None
+
+
+@pytest.mark.parametrize(("chain", "addr"), list(_one_case_vectors()))
+def test_a_mixed_case_address_is_rejected(chain, addr):
+    # Upper-case a single letter of the payload: the checksum is
+    # case-insensitive, so only the one-case rule can catch this.
+    i = max(i for i, c in enumerate(addr) if c.isalpha())
+    mixed = addr[:i] + addr[i].upper() + addr[i + 1 :]
+    problem = validate_destination_address(chain, mixed)
+    assert problem is not None and "case" in problem, mixed
+
+
+# 'bitcoincash:' is both the cashaddr prefix and a BIP-21 URI scheme, and URI
+# schemes are case-insensitive (RFC 3986), so its case is not held against the
+# address. The address part itself keeps the one-case rule.
+@pytest.mark.parametrize("scheme", ["BitcoinCash", "BITCOINCASH", "bitcoincash"])
+def test_the_cashaddr_scheme_case_is_ignored(scheme):
+    from swapsack.addresses import canonical_address
+
+    body = "qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a"
+    plain = f"bitcoincash:{body}"
+    for addr in (body, body.upper()):
+        uri = f"{scheme}:{addr}?amount=1"
+        assert validate_destination_address("BCH", uri) is None, uri
+        assert canonical_address("BCH", uri) == plain, uri
+    mixed = body[:-1] + body[-1].upper()
+    problem = validate_destination_address("BCH", f"{scheme}:{mixed}")
+    assert problem is not None and "case" in problem
+
+
+def test_a_mixed_case_uri_scheme_is_accepted():
+    from swapsack.addresses import canonical_address
+
+    uri = "Bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?amount=0.1"
+    assert validate_destination_address("BTC", uri) is None
+    assert canonical_address("BTC", uri) == "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+    # ...and still names its chain.
+    assert validate_destination_address("LTC", uri) is not None
+
+
+# Legacy base58check LTC addresses (version 0x30) can begin with 'ltc1' in any
+# casing but the all-lowercase one; only that, or 'LTC1' in an all-uppercase
+# address, is bech32. These are base58 and case-sensitive, not mixed-case bech32.
+LTC_LEGACY_LOOKALIKES = [
+    "LTc1hFxGJbn2ynkhPKTvrzXPJyzRLCyAYF",
+    "LTC1vUUK3a22Rxo5fvGLWEbZVV5xaiGg8n",
+]
+
+
+@pytest.mark.parametrize("addr", LTC_LEGACY_LOOKALIKES)
+def test_a_legacy_ltc_address_starting_ltc1_is_not_bech32(addr):
+    from swapsack.addresses import canonical_address
+
+    assert validate_destination_address("LTC", addr) is None
+    assert canonical_address("LTC", addr) == addr
+    assert validate_destination_address("LTC", _corrupt(addr)) is not None
+
+
+def test_a_mixed_case_bech32_hrp_is_still_rejected():
+    addr = VALID["LTC"][0]  # ltc1q…
+    assert validate_destination_address("LTC", "Ltc1" + addr[4:]) is not None
+    assert validate_destination_address("LTC", "LTC1" + addr[4:]) is not None
+    btc = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+    assert validate_destination_address("BTC", "Bc1" + btc[3:]) is not None
+
+
+def test_an_uppercase_payment_uri_is_accepted():
+    # What a QR code in alphanumeric mode decodes to.
+    assert (
+        validate_destination_address(
+            "BTC", "BITCOIN:BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4?amount=0.1"
+        )
+        is None
+    )
+    assert (
+        validate_destination_address(
+            "BCH", "BITCOINCASH:QPM2QSZNHKS23Z7629MMS6S4CWEF74VCWVY22GDX6A?amount=1"
+        )
+        is None
+    )
+
+
+# CashTokens CHIP test vectors (test-vectors/cashaddr.json): a token-aware
+# address ('z' = type 2, P2PKH; 'r' = type 3, P2SH) and the plain address with
+# the same payload ('q' = type 0, 'p' = type 1).
+TOKEN_AWARE = {
+    "bitcoincash:zr6m7j9njldwwzlg9v7v53unlr4jkmx6eycnjehshe": (
+        "bitcoincash:qr6m7j9njldwwzlg9v7v53unlr4jkmx6eylep8ekg2"
+    ),
+    "bitcoincash:zpagr634w55t4wp56ftxx53xukhqgl24ys77z7gth2": (
+        "bitcoincash:qpagr634w55t4wp56ftxx53xukhqgl24yse53qxdge"
+    ),
+    "bitcoincash:zz7xc0vl85nck65ffrsx5wvewjznp9lflg3p4x6pp5": (
+        "bitcoincash:qz7xc0vl85nck65ffrsx5wvewjznp9lflgktxc5878"
+    ),
+    "bitcoincash:rpawqn2h74a4t50phuza84kdp3794pq3cct3k50p0y": (
+        "bitcoincash:ppawqn2h74a4t50phuza84kdp3794pq3ccvm92p8sh"
+    ),
+    "bitcoincash:rqv53dwyatxse2xh7nnlqhyr6ryjgfdtag38xjkhc5": (
+        "bitcoincash:pqv53dwyatxse2xh7nnlqhyr6ryjgfdtagkd4vc388"
+    ),
+    # 32-byte (P2SH32) payload.
+    "bitcoincash:rvqqqqqqqqqqqqqqqqqqqqqqzg69v7ysqqqqqqqqqqqqqqqqqqqqqn9alsp2y": (
+        "bitcoincash:pvqqqqqqqqqqqqqqqqqqqqqqzg69v7ysqqqqqqqqqqqqqqqqqqqqqpkp7fqn0"
+    ),
+}
+
+
+@pytest.mark.parametrize("addr", sorted(TOKEN_AWARE))
+def test_a_cashtokens_aware_address_is_accepted(addr):
+    assert validate_destination_address("BCH", addr) is None
+    assert validate_destination_address("BCH", addr.split(":", 1)[1]) is None
+    assert validate_destination_address("BCH", addr.upper()) is None
+    # ...and its plain twin is too (the vectors double as cashaddr ones).
+    assert validate_destination_address("BCH", TOKEN_AWARE[addr]) is None
+
+
+@pytest.mark.parametrize("addr", sorted(TOKEN_AWARE))
+def test_a_cashtokens_aware_typo_is_rejected(addr):
+    assert validate_destination_address("BCH", _corrupt(addr)) is not None
+
+
+# --- canonical form: what is actually paid ------------------------------------
+
+
+def test_canonical_address_lowercases_an_uppercase_address():
+    from swapsack.addresses import canonical_address
+
+    for chain, addr in _one_case_vectors():
+        assert canonical_address(chain, addr.upper()) == addr, addr
+        assert canonical_address(chain, addr) == addr, addr
+
+
+def test_canonical_address_leaves_case_sensitive_forms_alone():
+    from swapsack.addresses import canonical_address
+
+    for chain in ("BTC", "LTC", "BCH", "ETH", "TRON", "XRP", "DOGE"):
+        for addr in VALID[chain]:
+            assert canonical_address(chain, addr) == addr, addr
+
+
+def test_canonical_address_strips_a_payment_uri():
+    from swapsack.addresses import canonical_address
+
+    assert (
+        canonical_address(
+            "BTC", "BITCOIN:BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4?amount=0.1"
+        )
+        == "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+    )
+    assert (
+        canonical_address(
+            "BCH", "BITCOINCASH:QPM2QSZNHKS23Z7629MMS6S4CWEF74VCWVY22GDX6A?amount=1"
+        )
+        == "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a"
+    )
+
+
+@pytest.mark.parametrize("addr", sorted(TOKEN_AWARE))
+def test_canonical_address_pays_a_token_aware_address_in_its_plain_form(addr):
+    # A swap payout carries no tokens, and the token-aware form only says the
+    # receiving wallet understands them: both encode the same locking script.
+    # Paying the plain form keeps the memo in the form every node and
+    # THORChain/Maya parse.
+    from swapsack.addresses import canonical_address
+
+    plain = TOKEN_AWARE[addr]
+    assert canonical_address("BCH", addr) == plain
+    assert canonical_address("BCH", addr.upper()) == plain
+    assert canonical_address("BCH", addr.split(":", 1)[1]) == plain.split(":", 1)[1]

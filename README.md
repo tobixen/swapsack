@@ -329,6 +329,13 @@ must name the chain being spent — a `litecoin:` URI in a BTC send is refused �
 and on `send`, an `amount=` in the URI that contradicts `--amount` aborts rather
 than picking one. A `--dest` URI's other parameters are ignored: on a swap the
 URI cannot know the output amount, so only the address is taken from it.
+bech32 and cashaddr addresses (and URIs) may be all-uppercase, as QR codes
+carry them, but not mixed-case; they are paid in lowercase. The URI scheme
+itself is case-insensitive (`BitcoinCash:q…` is fine), `bitcoincash:`
+included. A BCH CashTokens address (`bitcoincash:z…`/`r…`) is paid in its
+plain `q…`/`p…` form, which is the same address without the "this wallet
+takes tokens" flag. THORChain cannot be handed the token-aware form: it
+decodes an `r…` address as a P2PKH one, and the payout would be lost.
 
 Defaults are `--from BTC --to ETH`. `--confirm` prints the freshly-quoted swap
 and asks before broadcasting (`--yes` skips the prompt for automation).

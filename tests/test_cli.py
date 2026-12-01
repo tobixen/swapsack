@@ -7294,3 +7294,25 @@ def test_no_price_check_asks_maya_for_no_pools_either(monkeypatch):
         {},
     )
     assert seen == []
+
+
+def test_resolve_destination_pays_the_canonical_form():
+    # An uppercase bech32 (as read from a QR code) is accepted, and the swap
+    # memo carries the lowercase form.
+    from swapsack.cli import _resolve_destination
+
+    args = build_parser().parse_args(
+        [
+            "swap",
+            "--to",
+            "LTC",
+            "--amount",
+            "0.01",
+            "--dest",
+            "LTC1QJMXNZ78NMC8NQ77WUXH25N2ES7RZM5C2RKK4WH",
+        ]
+    )
+    assert (
+        _resolve_destination(args, mnemonic=None)
+        == "ltc1qjmxnz78nmc8nq77wuxh25n2es7rzm5c2rkk4wh"
+    )

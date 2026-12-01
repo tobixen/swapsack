@@ -29,7 +29,9 @@ from swapsack import bech32
 
 # Base58 alphabet (no 0, O, I, l) shared by legacy BTC-family and TRON addresses.
 _B58 = r"[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]"
-# bech32 / cashaddr bodies are lowercase alphanumeric.
+# bech32 / cashaddr bodies are lowercase alphanumeric. Both may also be written
+# all-uppercase (what QR codes carry); _fold_case lowers those before any rule
+# sees them, so the rules only ever match the lowercase form.
 _B32 = r"[a-z0-9]"
 
 # Per-chain acceptance patterns, keyed by the THORChain chain prefix.
@@ -37,7 +39,9 @@ _RULES: dict[str, re.Pattern[str]] = {
     "BTC": re.compile(rf"^(bc1{_B32}{{11,71}}|[13]{_B58}{{24,34}})$"),
     "LTC": re.compile(rf"^(ltc1{_B32}{{11,71}}|[LM3]{_B58}{{24,34}})$"),
     "DOGE": re.compile(rf"^[DA9]{_B58}{{24,34}}$"),
-    "BCH": re.compile(rf"^(bitcoincash:)?([qp]{_B32}{{40,60}}|[13]{_B58}{{24,34}})$"),
+    # cashaddr type letters: q = P2PKH, p = P2SH, and the CashTokens CHIP's
+    # token-aware z = P2PKH, r = P2SH (type bits 2 and 3).
+    "BCH": re.compile(rf"^(bitcoincash:)?([qpzr]{_B32}{{40,60}}|[13]{_B58}{{24,34}})$"),
     # Dash: legacy base58 only (no segwit) — P2PKH 'X', P2SH '7'.
     "DASH": re.compile(rf"^[X7]{_B58}{{24,34}}$"),
     # Zcash: transparent base58 addresses only (Maya has no shielded support) —
@@ -87,7 +91,9 @@ _URI_SCHEMES: dict[str, str] = {
     "tron": "TRON",
 }
 # 'bitcoincash:' doubles as the canonical cashaddr prefix, so the address is
-# kept in its prefixed form; every other scheme is stripped.
+# kept in its prefixed form; every other scheme is stripped. As a URI scheme it
+# is case-insensitive (RFC 3986), so it is re-spelled in the address's own case
+# and only the address part is held to cashaddr's one-case rule.
 _KEEP_SCHEME = {"bitcoincash"}
 
 
@@ -109,7 +115,8 @@ def parse_payment_uri(text: str) -> tuple[str, dict[str, str]]:
     body = body.split("@", 1)[0].split("/", 1)[0]
     address = unquote(body).strip()
     if scheme.lower() in _KEEP_SCHEME:
-        address = f"{scheme.lower()}:{address}"
+        scheme = scheme.upper() if address == address.upper() else scheme.lower()
+        address = f"{scheme}:{address}"
     return address, dict(parse_qsl(query))
 
 
@@ -186,24 +193,81 @@ def is_evm_chain(chain: str) -> bool:
     return chain in _EVM_CHAINS
 
 
-def _cashaddr_ok(address: str) -> bool:
-    """Verify a BCH cashaddr checksum (with or without the ``bitcoincash:``)."""
-    prefix, _, body = address.rpartition(":")
+def _cashaddr_polymod(prefix: str, values: list[int]) -> int:
     # The prefix is part of the checksummed data even when it is left off the
     # written form, and 'bitcoincash' is the only one we accept.
-    values = [ord(c) & 0x1F for c in prefix or "bitcoincash"] + [0]
-    try:
-        values += [_CASHADDR_CHARSET.index(c) for c in body]
-    except ValueError:
-        return False
     checksum = 1
-    for value in values:
+    for value in [ord(c) & 0x1F for c in prefix or "bitcoincash"] + [0] + values:
         top = checksum >> 35
         checksum = ((checksum & 0x07FFFFFFFF) << 5) ^ value
         for i, generator in enumerate(_CASHADDR_GENERATOR):
             if (top >> i) & 1:
                 checksum ^= generator
-    return checksum ^ 1 == 0
+    return checksum ^ 1
+
+
+def _cashaddr_ok(address: str) -> bool:
+    """Verify a BCH cashaddr checksum (with or without the ``bitcoincash:``)."""
+    prefix, _, body = address.rpartition(":")
+    try:
+        values = [_CASHADDR_CHARSET.index(c) for c in body]
+    except ValueError:
+        return False
+    return _cashaddr_polymod(prefix, values) == 0
+
+
+def _cashaddr_untokenize(address: str) -> str:
+    """The plain (q/p) cashaddr for a token-aware (z/r) one; others unchanged.
+
+    The leading character is the version byte's type bits (the size bits sit
+    below it), and the CashTokens CHIP only adds 2 to the type: the payload,
+    and so the locking script paid, is the same. Only the checksum moves.
+    """
+    prefix, sep, body = address.rpartition(":")
+    plain = {"z": "q", "r": "p"}.get(body[:1])
+    if plain is None:
+        return address
+    values = [_CASHADDR_CHARSET.index(c) for c in plain + body[1:-8]]
+    polymod = _cashaddr_polymod(prefix, values + [0] * 8)
+    checksum = "".join(
+        _CASHADDR_CHARSET[(polymod >> 5 * (7 - i)) & 0x1F] for i in range(8)
+    )
+    return f"{prefix}{sep}{plain}{body[1:-8]}{checksum}"
+
+
+def _is_one_case_form(chain: str, address: str) -> bool:
+    """Whether ``address`` is in a bech32 or cashaddr form (case-insensitive).
+
+    Those are the forms whose case carries no information and so may be
+    written all-uppercase; base58 and EIP-55 are case-sensitive.
+    """
+    if chain in _PLAIN_BECH32_HRP:
+        return True
+    hrp = _SEGWIT_HRP.get(chain)
+    if hrp is not None:
+        # Case-sensitive on purpose: a legacy base58 LTC address may begin
+        # 'LTc1…' or even 'LTC1…', so an uppercase HRP only marks bech32 in an
+        # all-uppercase address. Anything else falls through to the base58
+        # rules, which refuse a mixed-case bech32 by its checksum.
+        if address.startswith(f"{hrp}1"):
+            return True
+        return address.startswith(f"{hrp.upper()}1") and address == address.upper()
+    return chain == "BCH" and not address.startswith(("1", "3"))
+
+
+def _fold_case(chain: str, address: str) -> str | None:
+    """Lowercase an all-uppercase bech32/cashaddr; None if it mixes case.
+
+    BIP-173 and the cashaddr spec both accept either case but reject a mixture
+    (the cashaddr prefix included). Anything else is returned unchanged.
+    """
+    if not _is_one_case_form(chain, address):
+        return address
+    if address == address.lower():
+        return address
+    if address == address.upper():
+        return address.lower()
+    return None
 
 
 def _eip55_ok(address: str) -> bool:
@@ -292,6 +356,29 @@ def validate_destination_address(chain: str, address: str) -> str | None:
     rule = _RULES.get(chain)
     if rule is None:
         return None
-    if not rule.match(address):
+    folded = _fold_case(chain, address)
+    if folded is None:
+        return (
+            f"{address!r} mixes upper and lower case, which a {chain} address "
+            "never does — it is either all-lowercase or all-uppercase"
+        )
+    if not rule.match(folded):
         return f"{address!r} does not look like a valid {chain} address"
-    return _checksum_problem(chain, address)
+    return _checksum_problem(chain, folded)
+
+
+def canonical_address(chain: str, address: str) -> str:
+    """The form of a validated ``address`` to actually pay on ``chain``.
+
+    Call after :func:`validate_destination_address` has passed it. Strips a
+    payment-URI wrapper, lowercases an all-uppercase bech32/cashaddr (the
+    preferred form, and what nodes and THORChain/Maya memos expect), and turns
+    a CashTokens token-aware cashaddr (``z…``/``r…``) into its plain ``q…``/
+    ``p…`` twin: a payout carries no tokens, and both pay the same script.
+    Case-sensitive forms (base58, EIP-55) are returned as given.
+    """
+    address, _ = parse_payment_uri(address)
+    address = _fold_case(chain, address) or address
+    if chain == "BCH" and _is_one_case_form(chain, address):
+        address = _cashaddr_untokenize(address)
+    return address
