@@ -168,8 +168,8 @@ automatically from git tags (PEP 440 / SemVer).
   compare THORChain's price with Maya's. THORChain's ZEC deposit address is a
   `tex1…` (ZIP-320) address, which swapsack now pays (as a vault only: `send`
   and `--dest` still take `t1…`/`t3…`). Adding ZEC liquidity has been done
-  with real funds on both THORChain and Maya; withdrawing, sending and
-  swapping from ZEC have not yet, so start small. Two-sided
+  with real funds on both THORChain and Maya, and withdrawing it on Maya;
+  sending and swapping from ZEC have not yet, so start small. Two-sided
   (`--symmetric`) ZEC liquidity stays unsupported, as for every UTXO coin.
 
 ### Fixed
@@ -193,8 +193,8 @@ automatically from git tags (PEP 440 / SemVer).
   sweep, swap, `add-liquidity` and `withdraw-liquidity` from ZEC was rejected
   with "transaction version 4 not supported by the network upgrade Nu7".
   ZEC transactions are now built as version 5 (ZIP-225/ZIP-244), checked
-  against a real transaction mined after NU7. No v5 transaction has been
-  broadcast by swapsack yet.
+  against a real transaction mined after NU7. The first one swapsack
+  broadcast, a Maya liquidity withdraw, went through on 2026-12-01.
 
 - **`withdraw-liquidity` no longer sends a withdraw the network will
   refuse.** While THORChain (or Maya) has liquidity actions paused or the
@@ -248,8 +248,8 @@ automatically from git tags (PEP 440 / SemVer).
   It also refuses when none of your addresses holds a position in the pool.
   An `add-liquidity` at or below the dust threshold is refused, since it too
   would be lost. A full single-sided BTC withdraw on Maya has since been done
-  this way with real funds (2026-11-27); DASH, ZEC and ADA withdraws are
-  still untried.
+  this way with real funds (2026-11-27); a ZEC withdraw on Maya
+  followed (2026-12-01); DASH and ADA withdraws are still untried.
 
 - **DASH keeps working when insight.dash.org is down.** Reads and broadcasts
   now fall over to a second explorer (a Blockbook run by Atomic Wallet) when
