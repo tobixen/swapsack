@@ -6110,6 +6110,65 @@ def test_status_prefers_chainflips_own_answer_to_the_decoded_payload(
     assert "read from the deposit" not in out.lower()
 
 
+def test_status_json_is_one_document_for_an_unwitnessed_vault_swap(
+    monkeypatch, capsys, fake_feed
+):
+    """The pre-witness path prints a whole report of its own; in --json mode
+    all of it must land on stderr, and the deposit it was read from in the
+    document."""
+    _stub_unwitnessed(monkeypatch, _cf_vault_esplora_tx(confirmed=False))
+    args = build_parser().parse_args(["status", "3b" * 32, "--json"])
+    assert cli.cmd_status(args) == 0
+    captured = capsys.readouterr()
+    doc = json.loads(captured.out)
+    assert doc["backend"] == "chainflip"
+    assert doc["witnessed"] is False
+    assert doc["onchain"]["confirmed"] is False
+    assert doc["onchain"]["outputs"][0]["address"] == CF_VAULT
+    assert doc["onchain"]["outputs"][0]["value"] == 178_100
+    # The payload, as hex: it is binary and must survive the round trip.
+    payload = bytes.fromhex(doc["onchain"]["outputs"][1]["op_return_data"])
+    assert payload == chainflip_vault_payload()
+    assert "3.000000000000000000 ETH" in captured.err
+
+
+def test_status_json_is_one_document_for_an_unknown_destination_asset_id(
+    monkeypatch, capsys, fake_feed
+):
+    _stub_unwitnessed(
+        monkeypatch, _cf_vault_esplora_tx(chainflip_vault_payload(asset_id=99))
+    )
+    args = build_parser().parse_args(["status", "3b" * 32, "--json"])
+    assert cli.cmd_status(args) == 0
+    captured = capsys.readouterr()
+    doc = json.loads(captured.out)
+    assert doc["backend"] == "chainflip"
+    assert doc["witnessed"] is False
+    assert doc["asset_id"] == 99
+    assert doc["onchain"]["txid"] == "3b" * 32
+    assert "scan.chainflip.io" in captured.err
+
+
+def test_status_json_carries_the_onchain_view_of_a_plain_send(
+    monkeypatch, capsys, fake_feed
+):
+    """For a BTC tx no protocol observed, the inputs, outputs and fee are the
+    whole answer; a document that only says "not observed" drops it."""
+    memo = b"=:ETH.ETH:0x1111111111111111111111111111111111111111:6700000"
+    _stub_unwitnessed(monkeypatch, _cf_vault_esplora_tx(payload=memo))
+    args = build_parser().parse_args(["status", "3b" * 32, "--json"])
+    assert cli.cmd_status(args) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["backend"] is None
+    onchain = doc["onchain"]
+    assert onchain["fee"] == 500
+    assert onchain["block_height"] == 959_260
+    assert onchain["inputs"][0]["address"] == "bc1qspender"
+    assert onchain["inputs"][0]["value"] == 200_000
+    assert [o["value"] for o in onchain["outputs"]] == [178_100, 0, 21_000]
+    assert bytes.fromhex(onchain["outputs"][1]["op_return_data"]) == memo
+
+
 # --- status: which backend settled it ----------------------------------------
 #
 # A `status` output that never names the protocol leaves the reader to infer it

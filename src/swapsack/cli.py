@@ -4098,6 +4098,27 @@ def _tx_json(tx) -> dict:  # noqa: ANN001
     }
 
 
+def _tx_summary_json(tx: TxSummary) -> dict[str, object]:
+    """A BTC tx as Esplora reports it, for ``status --json``; OP_RETURN bytes as hex."""
+
+    def entry(e: TxEntry) -> dict[str, object]:
+        d = dataclasses.asdict(e)
+        if e.op_return_data is not None:
+            d["op_return_data"] = e.op_return_data.hex()
+        return d
+
+    return {
+        "txid": tx.txid,
+        "confirmed": tx.confirmed,
+        "block_height": tx.block_height,
+        "block_time": tx.block_time,
+        "fee": tx.fee,
+        "vsize": tx.vsize,
+        "inputs": [entry(i) for i in tx.inputs],
+        "outputs": [entry(o) for o in tx.outputs],
+    }
+
+
 def _output_json(out) -> dict:  # noqa: ANN001
     return {
         "outpoint": out.outpoint,
@@ -4288,6 +4309,8 @@ def _status(args: argparse.Namespace, doc: dict[str, object] | None) -> int:
     # itself did (inputs, outputs, change, fee) before, and independently of,
     # the swap-observation view — that is the useful part for a plain send.
     tx = _print_onchain_tx(args)
+    if doc is not None and tx is not None:
+        doc["onchain"] = _tx_summary_json(tx)
 
     # Chainflip before the thornode backends, because a Chainflip vault swap is
     # invisible to them: thornode would answer "not observed", which reads as

@@ -15,7 +15,9 @@ automatically from git tags (PEP 440 / SemVer).
   came out or was refunded, with the payout tx. A script that parsed the
   old output must add `--json`, which prints one JSON document: the
   `backend` that answered and the protocol's body (`status`, `order`,
-  `swap` or `native_tx`), with every human-readable line on stderr. When
+  `swap` or `native_tx`), plus, for a BTC txid, the
+  transaction's inputs, outputs and fee under `onchain`, with every
+  human-readable line on stderr. When
   no node could be asked, `status` now says so and exits 1 instead of
   calling the hash "not observed".
 
