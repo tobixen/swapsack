@@ -174,6 +174,12 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Fixed
 
+- **No more minute-long stalls on a network with broken IPv6.** Every
+  new connection tried each of a host's IPv6 addresses in turn, with the full
+  connect timeout, before falling back to IPv4; on a network that
+  advertises an IPv6 route but carries nothing, `status` sat silent for
+  over two minutes. IPv6 and IPv4 are now raced, as curl and browsers do.
+
 - **The "vs market" line no longer makes CACAO swaps look ruinous.**
   CoinGecko still answered with CACAO's July 2026 price long after the coin
   stopped trading there, so a CACAO swap costing 17 bps was reported as

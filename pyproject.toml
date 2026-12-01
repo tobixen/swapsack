@@ -22,7 +22,7 @@ classifiers = [
 # bitcoinlib/eth-account/eth-abi are required (not extras): a wallet is useless
 # without its chain libraries, and `make install` should yield a working binary.
 dependencies = [
-  "niquests>=3",
+  "niquests>=3.5.5",  # happy_eyeballs
   "cryptography>=43",
   "bitcoinlib>=0.7",
   "eth-account>=0.13",

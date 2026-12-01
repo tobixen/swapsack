@@ -578,3 +578,20 @@ def test_a_second_opinion_never_moves_the_pin(no_sleep):
     client, _ = _failover(FakeResponse(200))
     client._second_opinions("fee-estimates", parse=lambda r: r)
     assert client.base_url == BLOCKSTREAM
+
+
+def test_the_session_races_ipv6_against_ipv4(monkeypatch):
+    # A network can advertise an IPv6 default route that carries nothing.
+    # Without happy eyeballs niquests tries each AAAA address in turn, each
+    # with the full connect timeout, before any A record: Chainflip's three
+    # AAAA addresses made `swapsack status` sit silent for minutes on such a
+    # network, while curl (which races the families) answered in a second.
+    seen: list[dict[str, object]] = []
+
+    class Recorder:
+        def __init__(self, **kwargs: object) -> None:
+            seen.append(kwargs)
+
+    monkeypatch.setattr(niquests, "Session", Recorder)
+    HttpClient()._http  # noqa: B018 - the session is created on first use
+    assert seen and seen[0].get("happy_eyeballs")

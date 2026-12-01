@@ -1595,7 +1595,7 @@ requires-dist = [
     { name = "eth-abi", specifier = ">=5" },
     { name = "eth-account", specifier = ">=0.13" },
     { name = "grpcio", specifier = ">=1.60" },
-    { name = "niquests", specifier = ">=3" },
+    { name = "niquests", specifier = ">=3.5.5" },
     { name = "pynacl", specifier = ">=1.5" },
     { name = "tronpy", specifier = ">=0.5" },
 ]

@@ -265,7 +265,10 @@ class HttpClient:
     @property
     def _http(self) -> niquests.Session:
         if self._session is None:
-            self._session = niquests.Session()
+            # Race IPv6 against IPv4, as curl and browsers do: on a network
+            # whose IPv6 route is dead, trying each AAAA address in turn with
+            # the full connect timeout stalled a command for minutes.
+            self._session = niquests.Session(happy_eyeballs=True)
         return self._session
 
     def close(self) -> None:
