@@ -16,6 +16,7 @@ invocations (and argument-parsing tests) stay light.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import functools
 import getpass
@@ -4236,6 +4237,24 @@ def cmd_utxos(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    """Track a swap, order or native tx; with --json, one JSON document.
+
+    In --json mode every human-readable line (the on-chain summary, the
+    backend line, explanations) goes to stderr, so stdout is exactly one
+    document: ``{"backend": …}`` plus the protocol's own body under a key
+    naming what it is (``status``, ``order``, ``swap``, ``native_tx``).
+    """
+    if not args.json:
+        return _status(args, None)
+    doc: dict[str, object] = {}
+    with contextlib.redirect_stdout(sys.stderr):
+        rc = _status(args, doc)
+    if doc:
+        print(json.dumps(doc, indent=2))
+    return rc
+
+
+def _status(args: argparse.Namespace, doc: dict[str, object] | None) -> int:
     # A CoW order uid (56 bytes: digest + owner + validTo) looks nothing like a
     # chain txid, so it's auto-detected and routed to the orderbook directly —
     # there is no vault/inbound-observed concept for a signed order.
@@ -4249,7 +4268,11 @@ def cmd_status(args: argparse.Namespace) -> int:
                 print(f"ORDER STATUS FAILED: {exc}", file=sys.stderr)
                 return 1
         print("backend: cow — signed order, no vault and no memo")
-        print(json.dumps(status, indent=2))
+        if doc is not None:
+            doc.update(backend="cow", order=status)
+        else:
+            for line in _cow_order_lines(status):
+                print(line)
         return 0
 
     # A bare tx hash doesn't say which network observed it, and an inbound only
@@ -4269,7 +4292,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     # Chainflip before the thornode backends, because a Chainflip vault swap is
     # invisible to them: thornode would answer "not observed", which reads as
     # "your deposit went nowhere" for a swap that may have completed fine.
-    answered = _print_chainflip_swap(args)
+    answered = _print_chainflip_swap(args, doc)
     if answered:
         return 0
     # Chainflip's own view is the better one, but it only exists once the
@@ -4278,6 +4301,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     # the deposit's own OP_RETURN. `answered is None` means the endpoint could
     # not be asked at all, which is a different sentence to write.
     if _print_unwitnessed_chainflip_swap(tx, asked=answered is not None):
+        if doc is not None:
+            doc.update(backend="chainflip", witnessed=False)
         return 0
     # `_print_unwitnessed_chainflip_swap` only reports a destination asset id
     # it can name — but "cannot report the payout" is not "not a swap inbound
@@ -4287,6 +4312,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     # check `_print_onchain_tx`'s label already used on this same tx.
     if (found := _decode_chainflip_output(tx)) is not None:
         _output, decoded = found
+        print("backend: chainflip")
+        print(f"  state: payout unknown (destination asset id {decoded.asset_id})")
+        if doc is not None:
+            doc.update(backend="chainflip", witnessed=False, asset_id=decoded.asset_id)
         print(
             f"// this is a Chainflip vault-swap payload (version "
             f"{decoded.version}), but its destination asset id "
@@ -4324,7 +4353,13 @@ def cmd_status(args: argparse.Namespace) -> int:
             # `--backend`, so the one output that names no protocol at all was
             # the one where the user had already narrowed it to a guess.
             print(f"backend: {backend.name}")
-            print(json.dumps(status, indent=2))
+            if doc is not None:
+                doc.update(backend=backend.name, status=status)
+            else:
+                from swapsack.report import render_tx_status
+
+                for line in render_tx_status(status):
+                    print(line)
             return 0
     # Not observed on any backend. It may still be a transaction ON one of
     # them — a RUNE/CACAO MsgDeposit that failed in its block is never
@@ -4348,27 +4383,41 @@ def cmd_status(args: argparse.Namespace) -> int:
         code = native.get("code", 0)
         log = native.get("raw_log") or "no log given"
         print(f"backend: {backend.name}")
-        print(json.dumps({"height": height, "code": code, "raw_log": log}, indent=2))
         if code:
-            print(
-                f"// a native {backend.name} transaction that FAILED in block "
+            what = (
+                f"a native {backend.name} transaction that FAILED in block "
                 f"{height} (code {code}): {log} — the network fee was charged, "
-                "nothing else happened.",
-                file=sys.stderr,
+                "nothing else happened."
             )
         else:
-            print(
-                f"// a native {backend.name} transaction, included in block "
+            what = (
+                f"a native {backend.name} transaction, included in block "
                 f"{height}; it succeeded. It is not a vault inbound, so there "
-                "are no swap stages to track.",
-                file=sys.stderr,
+                "are no swap stages to track."
             )
+        if doc is not None:
+            doc.update(
+                backend=backend.name,
+                native_tx={"height": height, "code": code, "raw_log": log},
+            )
+            print(f"// {what}", file=sys.stderr)
+        else:
+            print(f"  {what}")
         return 0
     # The bare "started": false body is the correct answer but reads like a
     # broken command, so say what it actually means — the common case is a
     # hash that was never a swap at all.
     names = "/".join(b.name for b in backends)
-    print(json.dumps(status, indent=2))
+    if unreachable == {b.name for b in backends}:
+        print(
+            f"could not ask {names}: no node answered, so whether it was "
+            "observed is unknown. Try again later.",
+            file=sys.stderr,
+        )
+        return 1
+    if doc is not None:
+        doc.update(backend=None, status=status)
+    print(f"  state: not observed by {names}")
     print(
         f"// not observed by {names}. Either it is not a swap inbound at all "
         "(a plain 'send' never is — only a deposit to a vault with a swap memo "
@@ -4377,6 +4426,45 @@ def cmd_status(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     return 0
+
+
+def _cow_order_lines(order: dict) -> list[str]:
+    """A CoW orderbook order, read for a human: state, and what was traded.
+
+    Amounts are in each token's own decimals; a token this wallet does not
+    track is shown in base units and labelled rather than scaled by a guess.
+    """
+    from swapsack.cow import COW_ASSETS
+
+    # "ETH.USDC-0XA0B8…" -> "ETH.USDC": the contract is noise in a summary.
+    by_contract = {c.lower(): (a.split("-")[0], d) for a, (c, d) in COW_ASSETS.items()}
+
+    def amount(raw: object, token: object) -> str:
+        asset, decimals = by_contract.get(str(token).lower(), (None, None))
+        try:
+            value = int(str(raw))
+        except ValueError:
+            return f"{raw} of {token}"
+        if asset is None:
+            return f"{value} base units of {token}"
+        return f"{value / 10**decimals:.{min(decimals, 8)}f} {asset}"
+
+    sell, buy = order.get("sellToken"), order.get("buyToken")
+    # A sell order fixes what goes out and floors what comes in; a buy order
+    # fixes what comes in and caps what goes out.
+    sell_bound, buy_bound = (
+        ("at most ", "exactly ") if order.get("kind") == "buy" else ("", "at least ")
+    )
+    lines = [f"  state: {order.get('status', '?')}"]
+    lines.append(f"  sell:  {sell_bound}{amount(order.get('sellAmount', 0), sell)}")
+    lines.append(f"  buy:   {buy_bound}{amount(order.get('buyAmount', 0), buy)}")
+    executed = order.get("executedBuyAmount") or 0
+    if str(executed) not in ("0", ""):
+        lines.append(
+            f"  filled: {amount(order.get('executedSellAmount', '?'), sell)} -> "
+            f"{amount(executed, buy)}"
+        )
+    return lines
 
 
 def _chainflip_client(args: argparse.Namespace):  # noqa: ANN202
@@ -4408,7 +4496,9 @@ def _swap_amount(amount: int | None, chain: str, asset: str) -> str:
     return f"{amount / 10**decimals:.{decimals}f} {asset}"
 
 
-def _print_chainflip_swap(args: argparse.Namespace) -> bool | None:
+def _print_chainflip_swap(
+    args: argparse.Namespace, doc: dict[str, object] | None = None
+) -> bool | None:
     """Print what Chainflip made of this deposit; True if it knew the txid.
 
     Best-effort in the same way as :func:`_print_onchain_tx`: a dead or slow
@@ -4432,6 +4522,8 @@ def _print_chainflip_swap(args: argparse.Namespace) -> bool | None:
         return None
     if swap is None:
         return False
+    if doc is not None:
+        doc.update(backend="chainflip", swap=dataclasses.asdict(swap))
 
     swap_id = f" (swap {swap.swap_id})" if swap.swap_id else ""
     # Not "vault swap": /v2/swaps/<txid> resolves any swap the protocol
@@ -5306,6 +5398,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["thorchain", "maya", "auto"],
         default="auto",
         help="network to query (auto = try all, report where observed)",
+    )
+    s.add_argument(
+        "--json",
+        action="store_true",
+        help="print the protocol's own status body instead of a short summary",
     )
     _add_price_check_args(s)
     s.set_defaults(func=cmd_status)

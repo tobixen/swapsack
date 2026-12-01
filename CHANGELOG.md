@@ -6,6 +6,19 @@ automatically from git tags (PEP 440 / SemVer).
 
 ## [Unreleased]
 
+### Changed
+
+- **`status` is short and readable by default; scripts need `--json`.** A
+  THORChain/Maya swap or a CoW order used to come back as the protocol's
+  whole JSON status body; `status` now says what went in, which stage the
+  swap is waiting on (with the time left, or streaming progress), and what
+  came out or was refunded, with the payout tx. A script that parsed the
+  old output must add `--json`, which prints one JSON document: the
+  `backend` that answered and the protocol's body (`status`, `order`,
+  `swap` or `native_tx`), with every human-readable line on stderr. When
+  no node could be asked, `status` now says so and exits 1 instead of
+  calling the hash "not observed".
+
 ### Added
 
 - **Cardano (ADA) wallet.** `address` and `balance` show ADA, and it can

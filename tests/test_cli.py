@@ -2614,6 +2614,68 @@ def test_status_accepts_cow_order_uid():
     assert not _is_cow_order_uid("0x" + "zz" * 56)  # not hex
 
 
+def test_status_summarises_a_cow_order_and_json_keeps_the_body(monkeypatch, capsys):
+    from swapsack.cow import COW_ASSETS, NATIVE_ETH
+
+    usdc = next(c for a, (c, d) in COW_ASSETS.items() if "USDC" in a)
+    order = {
+        "status": "fulfilled",
+        "sellToken": usdc,
+        "buyToken": NATIVE_ETH,
+        "sellAmount": "100000000",
+        "buyAmount": "30000000000000000",
+        "executedSellAmount": "100000000",
+        "executedBuyAmount": "31000000000000000",
+    }
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def order_status(self, uid):
+            return order
+
+    class Backend:
+        client = Client()
+
+    monkeypatch.setattr("swapsack.cow.default_cow_backend", lambda: Backend())
+    uid = "0x" + "ab" * 56
+    assert cli.cmd_status(build_parser().parse_args(["status", uid])) == 0
+    out = capsys.readouterr().out
+    assert "{" not in out and "fulfilled" in out
+    assert "100.000000 ETH.USDC" in out and "0.03100000 ETH.ETH" in out
+
+    assert cli.cmd_status(build_parser().parse_args(["status", uid, "--json"])) == 0
+    assert json.loads(capsys.readouterr().out) == {"backend": "cow", "order": order}
+
+
+def test_status_reads_a_cow_buy_order_the_right_way_round(monkeypatch, capsys):
+    """A buy order fixes what comes in and caps what goes out — the opposite
+    of a sell order. And an odd body (no executedSellAmount, a non-integer
+    amount) must give a line, not a traceback: `status` reads any uid."""
+    from swapsack.cow import COW_ASSETS, NATIVE_ETH
+
+    usdc = next(c for a, (c, d) in COW_ASSETS.items() if "USDC" in a)
+    order = {
+        "status": "open",
+        "kind": "buy",
+        "sellToken": usdc,
+        "buyToken": NATIVE_ETH,
+        "sellAmount": "100000000",
+        "buyAmount": "30000000000000000",
+        "executedBuyAmount": "1.5e16",
+    }
+    lines = cli._cow_order_lines(order)
+    text = "\n".join(lines)
+    assert "sell:  at most 100.000000 ETH.USDC" in text
+    assert "buy:   exactly 0.03000000 ETH.ETH" in text
+    order["executedBuyAmount"] = "1000"
+    cli._cow_order_lines(order)  # no executedSellAmount: no KeyError
+
+
 # --- BIP21 payment URIs reach the handlers as bare addresses -----------------
 
 
@@ -3058,8 +3120,36 @@ def test_status_explains_an_unobserved_txid(
     assert "not observed" in combined.lower()
     # Name the most likely cause: it simply isn't a swap.
     assert "send" in combined.lower()
-    # The machine-readable body is still there for scripts.
-    assert '"stages"' in captured.out
+    # The default is for reading; the raw body is behind --json. Stdout still
+    # carries the answer, so `2>/dev/null` does not leave it empty.
+    assert '"stages"' not in captured.out
+    assert "state: not observed" in captured.out
+    args = build_parser().parse_args(["status", "ab" * 32, "--json"])
+    assert cli.cmd_status(args) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["backend"] is None and doc["status"] == NOT_OBSERVED
+
+
+def test_status_does_not_call_a_hash_unobserved_when_no_node_answered(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip
+):
+    import niquests
+
+    import swapsack.cli as cli
+
+    class Dead(_StubBackend):
+        def tx_status(self, txid):
+            raise niquests.exceptions.ConnectionError("node gone")
+
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [Dead("thorchain", NOT_OBSERVED), Dead("maya", NOT_OBSERVED)],
+    )
+    args = build_parser().parse_args(["status", "ab" * 32])
+    assert cli.cmd_status(args) == 1
+    captured = capsys.readouterr()
+    assert "not observed" not in (captured.out + captured.err).lower()
+    assert "could not ask" in captured.err
 
 
 def test_status_says_a_native_tx_failed_in_its_block(
@@ -3083,18 +3173,19 @@ def test_status_says_a_native_tx_failed_in_its_block(
             _StubBackend("maya", NOT_OBSERVED),
         ],
     )
-    args = build_parser().parse_args(["status", "AB" * 32])
+    args = build_parser().parse_args(["status", "AB" * 32, "--json"])
     assert cli.cmd_status(args) == 0
     captured = capsys.readouterr()
     combined = captured.out + captured.err
-    assert "backend: thorchain" in captured.out
     assert "FAILED" in combined and "28899638" in combined
     assert "code 99" in combined and "paused LP actions" in combined
     assert "fee" in combined
     assert "not observed" not in combined.lower()
-    # The answer is on stdout too, machine-readable, not only in the stderr
+    # The answer is on stdout, machine-readable, not only in the stderr
     # sentence: `status H 2>/dev/null` must not look like a success.
-    body = json.loads(captured.out.split("\n", 1)[1])
+    doc = json.loads(captured.out)
+    assert doc["backend"] == "thorchain"
+    body = doc["native_tx"]
     assert body["code"] == 99 and body["height"] == "28899638"
     assert "paused LP actions" in body["raw_log"]
 
@@ -3156,7 +3247,7 @@ def test_status_does_not_ask_a_dead_node_twice(
         lambda: [Dead("thorchain", NOT_OBSERVED)],
     )
     args = build_parser().parse_args(["status", "AB" * 32])
-    assert cli.cmd_status(args) == 0
+    assert cli.cmd_status(args) == 1  # no node answered: unknown, not "unobserved"
 
 
 def test_status_says_a_native_tx_succeeded_without_a_swap_to_track(
@@ -5571,6 +5662,19 @@ def test_status_reports_a_chainflip_swap_and_does_not_call_it_unobserved(
     assert "not observed" not in (out + captured.err).lower()
 
 
+def test_status_json_is_one_document_for_a_chainflip_swap(monkeypatch, capsys):
+    """`status H --json | jq` must parse on every path: the human lines go to
+    stderr, stdout holds one JSON document naming the backend."""
+    _stub_chainflip(monkeypatch, _cf_status())
+    args = build_parser().parse_args(["status", "3b" * 32, "--json"])
+    assert cli.cmd_status(args) == 0
+    captured = capsys.readouterr()
+    doc = json.loads(captured.out)
+    assert doc["backend"] == "chainflip"
+    assert doc["swap"]["state"] == "COMPLETED"
+    assert "0xpayout" in captured.err  # the summary, kept for a human
+
+
 def test_status_says_a_chainflip_swap_is_still_in_flight(monkeypatch, capsys):
     """No payout leg yet must read as "not yet", not as a payout of nothing."""
     _stub_chainflip(
@@ -6112,6 +6216,65 @@ def test_status_names_the_backend_even_when_only_one_was_asked(
     assert cli.cmd_status(args) == 0
     captured = capsys.readouterr()
     assert "thorchain" in captured.out
+
+
+def test_status_default_is_a_short_summary_and_json_keeps_the_body(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip
+):
+    """The default used to be thornode's whole /tx/status body: dozens of
+    lines of JSON to find one stage in. `--json` keeps that for scripts."""
+    observed = {
+        "tx": {
+            "id": "AB" * 32,
+            "from_address": "bc1qsender",
+            "coins": [{"asset": "BTC.BTC", "amount": "1000000"}],
+            "memo": "=:ETH.ETH:0xdest",
+        },
+        "out_txs": [
+            {
+                "id": "CD" * 32,
+                "to_address": "0xdest",
+                "coins": [{"asset": "ETH.ETH", "amount": "29950000"}],
+                "memo": "OUT:" + "AB" * 32,
+            }
+        ],
+        "stages": {
+            "inbound_observed": {"completed": True},
+            "swap_finalised": {"completed": True},
+            "outbound_signed": {"completed": True},
+        },
+    }
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [_StubBackend("thorchain", observed)],
+    )
+    assert cli.cmd_status(build_parser().parse_args(["status", "ab" * 32])) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("backend: thorchain\n")
+    assert "{" not in out
+    assert "0.29950000 ETH.ETH" in out and "CD" * 32 in out
+
+    args = build_parser().parse_args(["status", "ab" * 32, "--json"])
+    assert cli.cmd_status(args) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "backend": "thorchain",
+        "status": observed,
+    }
+
+
+def test_status_default_summarises_a_native_tx(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip
+):
+    failed = {"height": "28899638", "code": 99, "raw_log": "paused LP actions"}
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [_StubBackend("thorchain", NOT_OBSERVED, native=failed)],
+    )
+    assert cli.cmd_status(build_parser().parse_args(["status", "AB" * 32])) == 0
+    captured = capsys.readouterr()
+    assert "{" not in captured.out
+    # Still on stdout: `status H 2>/dev/null` must not look like a success.
+    assert "FAILED" in captured.out and "28899638" in captured.out
 
 
 def test_status_puts_the_observing_backend_on_stdout(

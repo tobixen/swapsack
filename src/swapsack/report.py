@@ -412,3 +412,112 @@ def render_outputs(
         f"{len(unspent)} unspent of {len(outputs)} outputs, "
         f"{_scaled(total, decimals)} {symbol}",
     ]
+
+
+# --- `status`: a THORChain/Maya /tx/status body, read for a human -------------
+#
+# The node's answer is a nested JSON object of a dozen stages; what anyone
+# running `status` wants is three facts: what went in, where it is now, what
+# came out. `status --json` still prints the body itself.
+
+# In the order a swap passes them. Only stages present in the body count: the
+# node omits the ones that do not apply (no outbound delay for a small swap).
+_TX_STAGES = (
+    ("inbound_observed", "waiting for the vaults to observe the inbound"),
+    ("inbound_confirmation_counted", "waiting for inbound confirmations"),
+    ("inbound_finalised", "waiting for the inbound to finalise"),
+    ("swap_status", "swapping"),
+    ("swap_finalised", "waiting for the swap to finalise"),
+    ("outbound_delay", "outbound delayed"),
+    ("outbound_signed", "waiting for the outbound to be signed and sent"),
+)
+
+
+def _thor_amount(coin: dict) -> str:
+    """A thornode coin as ``0.01000000 BTC.BTC``: 1e8 base units, except
+    Maya's native CACAO (1e10, see :func:`swapsack.thorchain.asset_unit`)."""
+    from swapsack.thorchain import asset_unit
+
+    asset = str(coin.get("asset", "?"))
+    try:
+        amount = _scaled(int(coin.get("amount", 0)), len(str(asset_unit(asset))) - 1)
+    except (TypeError, ValueError):
+        amount = str(coin.get("amount"))
+    return f"{amount} {asset}"
+
+
+def _coins(coins: list | None) -> str:
+    return " + ".join(_thor_amount(c) for c in coins or []) or "nothing"
+
+
+def _minutes(seconds: object) -> str:
+    try:
+        return f"~{max(1, round(int(seconds) / 60))} min"  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return ""
+
+
+def _tx_state(stages: dict) -> str:
+    if not any(isinstance(stages.get(key), dict) for key, _ in _TX_STAGES):
+        return "unknown"  # nothing to read a state from; not "done"
+    for key, waiting in _TX_STAGES:
+        stage = stages.get(key)
+        if not isinstance(stage, dict):
+            continue
+        if key == "swap_status":
+            if not stage.get("pending"):
+                continue
+            streaming = stage.get("streaming") or {}
+            if streaming.get("quantity"):
+                return (
+                    f"{waiting} (streaming, {streaming.get('count', 0)}/"
+                    f"{streaming['quantity']} sub-swaps done)"
+                )
+            return waiting
+        if stage.get("completed"):
+            continue
+        extra = ""
+        if key == "inbound_confirmation_counted":
+            extra = _minutes(stage.get("remaining_confirmation_seconds"))
+        elif key == "outbound_delay":
+            extra = _minutes(stage.get("remaining_delay_seconds"))
+            blocks = stage.get("remaining_delay_blocks")
+            if blocks:
+                extra = f"{extra}, {blocks} blocks" if extra else f"{blocks} blocks"
+        return f"{waiting} ({extra} left)" if extra else waiting
+    return "done"
+
+
+def render_tx_status(status: dict) -> list[str]:
+    """A few lines saying what a swap took in, where it is, and what it paid."""
+    stages = status.get("stages") or {}
+    tx = status.get("tx")
+    if not tx and not (stages.get("inbound_observed") or {}).get("started"):
+        return ["  state: not observed"]
+    lines = []
+    if tx:
+        sender = tx.get("from_address")
+        lines.append(
+            f"  in:    {_coins(tx.get('coins'))}"
+            + (f" from {sender}" if sender else "")
+        )
+        if tx.get("memo"):
+            lines.append(f"  memo:  {tx['memo']}")
+    lines.append(f"  state: {_tx_state(stages)}")
+    out_txs = status.get("out_txs") or []
+    for out in out_txs:
+        kind = (
+            "refund" if str(out.get("memo", "")).upper().startswith("REFUND") else "out"
+        )
+        dest = out.get("to_address", "?")
+        lines.append(f"  {kind + ':':<6} {_coins(out.get('coins'))} -> {dest}")
+        if out.get("id"):
+            lines.append(f"         tx {out['id']}")
+    if not out_txs:
+        for planned in status.get("planned_out_txs") or []:
+            kind = "refund" if planned.get("refund") else "out"
+            lines.append(
+                f"  {kind + ':':<6} {_thor_amount(planned.get('coin') or {})} -> "
+                f"{planned.get('to_address', '?')} (planned, not sent yet)"
+            )
+    return lines

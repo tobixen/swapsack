@@ -528,3 +528,178 @@ def test_pool_provider_row_for_the_runepool():
     assert row.asset == "RUNE"
     assert row.amount == pytest.approx(21.51132778)
     assert "pnl -6.90095260" in row.note
+
+
+# --- `status`: the short reading of a THORChain/Maya /tx/status body ----------
+
+# Shaped after a real THORChain answer for a finished BTC -> ETH swap.
+_FINISHED_SWAP = {
+    "tx": {
+        "id": "AB" * 32,
+        "chain": "BTC",
+        "from_address": "bc1qsender",
+        "to_address": "bc1qvault",
+        "coins": [{"asset": "BTC.BTC", "amount": "1000000"}],
+        "gas": [{"asset": "BTC.BTC", "amount": "2500"}],
+        "memo": "=:ETH.ETH:0xdest:0/1/0",
+    },
+    "planned_out_txs": [
+        {
+            "chain": "ETH",
+            "to_address": "0xdest",
+            "coin": {"asset": "ETH.ETH", "amount": "30000000"},
+            "refund": False,
+        }
+    ],
+    "out_txs": [
+        {
+            "id": "CD" * 32,
+            "chain": "ETH",
+            "to_address": "0xdest",
+            "coins": [{"asset": "ETH.ETH", "amount": "29950000"}],
+            "memo": "OUT:" + "AB" * 32,
+        }
+    ],
+    "stages": {
+        "inbound_observed": {"final_count": 93, "completed": True},
+        "inbound_confirmation_counted": {"completed": True},
+        "inbound_finalised": {"completed": True},
+        "swap_status": {"pending": False},
+        "swap_finalised": {"completed": True},
+        "outbound_signed": {"completed": True},
+    },
+}
+
+
+def test_tx_status_summary_of_a_finished_swap():
+    from swapsack.report import render_tx_status
+
+    text = "\n".join(render_tx_status(_FINISHED_SWAP))
+    assert "0.01000000 BTC.BTC" in text and "bc1qsender" in text
+    assert "=:ETH.ETH:0xdest:0/1/0" in text
+    assert "done" in text
+    assert "0.29950000 ETH.ETH" in text and "0xdest" in text
+    assert "CD" * 32 in text  # the payout tx, whole, so it can be pasted
+    assert "{" not in text  # no JSON left
+    assert len(text.splitlines()) <= 6
+
+
+def test_tx_status_summary_names_the_stage_it_waits_on():
+    from swapsack.report import render_tx_status
+
+    body = {
+        **_FINISHED_SWAP,
+        "out_txs": [],
+        "stages": {
+            "inbound_observed": {"completed": True},
+            "inbound_confirmation_counted": {
+                "completed": False,
+                "remaining_confirmation_seconds": 1200,
+            },
+            "inbound_finalised": {"completed": False},
+            "swap_status": {"pending": True},
+            "swap_finalised": {"completed": False},
+            "outbound_signed": {"completed": False},
+        },
+    }
+    text = "\n".join(render_tx_status(body))
+    assert "confirmation" in text and "20 min" in text
+    assert "done" not in text
+    # The planned payout is all there is yet; say it is planned, not paid.
+    assert "planned" in text and "0.30000000 ETH.ETH" in text
+
+
+def test_tx_status_summary_shows_streaming_progress_and_outbound_delay():
+    from swapsack.report import render_tx_status
+
+    streaming = {
+        **_FINISHED_SWAP,
+        "out_txs": [],
+        "stages": {
+            "inbound_observed": {"completed": True},
+            "inbound_finalised": {"completed": True},
+            "swap_status": {
+                "pending": True,
+                "streaming": {"interval": 1, "quantity": 10, "count": 3},
+            },
+            "swap_finalised": {"completed": False},
+        },
+    }
+    assert "3/10" in "\n".join(render_tx_status(streaming))
+
+    delayed = {
+        **_FINISHED_SWAP,
+        "out_txs": [],
+        "stages": {
+            "inbound_observed": {"completed": True},
+            "swap_finalised": {"completed": True},
+            "outbound_delay": {
+                "completed": False,
+                "remaining_delay_blocks": 10,
+                "remaining_delay_seconds": 60,
+            },
+            "outbound_signed": {"completed": False},
+        },
+    }
+    text = "\n".join(render_tx_status(delayed))
+    assert "delay" in text and "1 min" in text
+
+
+def test_tx_status_summary_calls_a_refund_a_refund():
+    from swapsack.report import render_tx_status
+
+    body = {
+        **_FINISHED_SWAP,
+        "planned_out_txs": [],
+        "out_txs": [
+            {
+                "id": "EF" * 32,
+                "chain": "BTC",
+                "to_address": "bc1qsender",
+                "coins": [{"asset": "BTC.BTC", "amount": "990000"}],
+                "memo": "REFUND:" + "AB" * 32,
+            }
+        ],
+    }
+    text = "\n".join(render_tx_status(body))
+    assert "refund" in text.lower() and "0.00990000 BTC.BTC" in text
+
+
+def test_tx_status_summary_of_an_unknown_hash():
+    from swapsack.report import render_tx_status
+
+    body = {"stages": {"inbound_observed": {"started": False, "completed": False}}}
+    text = "\n".join(render_tx_status(body))
+    assert "not observed" in text.lower()
+
+
+def test_tx_status_summary_scales_maya_cacao_by_1e10():
+    # MAYA.CACAO coins are 1e10 base units, every other asset 1e8; scaling a
+    # 12345 CACAO inbound by 1e8 showed 1234500 CACAO.
+    from swapsack.report import render_tx_status
+
+    body = {
+        "tx": {
+            "coins": [{"asset": "MAYA.CACAO", "amount": "123450000000000"}],
+            "memo": "=:BTC.BTC:bc1qdest",
+        },
+        "stages": {"inbound_observed": {"completed": True}},
+        "out_txs": [
+            {
+                "coins": [{"asset": "BTC.BTC", "amount": "1000000"}],
+                "to_address": "bc1qdest",
+            }
+        ],
+    }
+    text = "\n".join(render_tx_status(body))
+    assert "12345.0000000000 MAYA.CACAO" in text
+    assert "0.01000000 BTC.BTC" in text
+
+
+def test_tx_status_summary_does_not_call_an_empty_stage_list_done():
+    from swapsack.report import render_tx_status
+
+    body = {"tx": {"coins": [{"asset": "BTC.BTC", "amount": "1000"}]}, "stages": {}}
+    text = "\n".join(render_tx_status(body))
+    assert "state: unknown" in text
+    assert "done" not in text
