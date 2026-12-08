@@ -596,14 +596,6 @@ and released.
   Cloudflare's template, not captured. If a live 1015 page puts the number in a
   bare span instead, the match silently finds nothing. Save the body of the next
   real Cloudflare refusal and replace the fixture with it.
-- **With `--backend auto`, a slippage refusal is not explained.**
-  `gather_quotes` (`backends.py`) swallows each backend's `ThorchainError`, so
-  when every backend refuses, the default path ends in "no swap backend can
-  serve this pair/amount" and says nothing about `--tolerance-bps`. The
-  explanation in `swap.py::_explain_quote_error` only runs once one backend is
-  chosen: an explicit `--backend`, or a native RUNE/CACAO source. Fix: carry
-  each backend's refusal out of `gather_quotes` and let `_select_backend`
-  explain it when nothing could serve the swap.
 - **The address checksum guard can now over-reject, which is the worse
   failure.** `validate_destination_address` verifies base58check / bech32 /
   bech32m / cashaddr / EIP-55 as well as the shape. It is fail-open where no
