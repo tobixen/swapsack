@@ -502,6 +502,22 @@ Shape: an `lp` (or `balance --lp-yield`) report per position with fee yield
 listed, and pool-wide events (repricing, exploit losses) flagged separately.
 Depends on the EUR-at-the-time work.
 
+Progress:
+
+- **Done (2026-12-10): the action history.** `swapsack.midgard` fetches one
+  member address's adds and withdraws from THORChain's or Maya's public
+  Midgard (`midgard_client("thorchain" | "maya").lp_actions(address,
+  pool=None)`), oldest first, as typed `LpAction`s: pool,
+  height, UTC date, signed unit change, the coins in and out per address
+  and txid, and for a withdraw its basis points, network fees and ILP. A
+  history is complete unless `truncated` is set (a throttle, or a page
+  token Midgard does not honour). THORChain savers actions come back too,
+  marked `is_savers`. Nothing calls it yet; amounts are Midgard's raw base
+  units (CACAO 1e10).
+- **Left:** pool depth history (`/v2/history/depths/{pool}`) for per-period
+  yield, matching a member's actions to the `balance` position (asset vs.
+  RUNE/CACAO address, see `_report_liquidity`), and the report itself.
+
 ## Throttling: pacing a deep walk, and the single-endpoint case
 
 A 429 is handled since the `net.py` throttle work: the request fails over to
