@@ -146,7 +146,10 @@ def test_arb_token_send_signs_for_chain_id_42161():
     assert prepared.built.tx["chainId"] == 42161
 
 
-ARB_VAULT = "0xe3985E6b61b814F7Cdb188766562ba71b446B46d"
+# Synthetic, not Maya's real ARB vault (which rotates); this used to be
+# Maya's ETH router by mistake.  Any address works: the checks compare the
+# built transaction with the plan made from the same quote.
+ARB_VAULT = "0x3333333333333333333333333333333333333333"
 
 
 def _arb_swap_quote(dest):
