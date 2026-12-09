@@ -305,12 +305,8 @@ labels, not lookups.
   all. `add-liquidity --asset AVAX` refuses up front and names the mimir key,
   so there is nothing to build until the pause lifts.
 
-  One test gap left behind, worth closing next time this file is open:
-  **`tests/test_arb.py` never exercises a token *swap*** (`build_and_verify`
-  with a `-`-qualified `from_asset`), which is the only EVM path where the
-  tracked-token decimals rescale the amount. `tests/test_avax.py` gained
-  exactly that test — copy it across; no ARB swap has broadcast on mainnet
-  either (only LP deposits have), so the gate is all the evidence there is.
+  No ARB swap has broadcast on mainnet yet (only LP deposits have), so the
+  gate is all the evidence there is for that path.
 
   Two things worth knowing before the next EVM adapter, both learned here:
   - **The per-chain surface is three adapter fields plus one shared constant,

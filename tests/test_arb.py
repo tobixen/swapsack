@@ -7,6 +7,8 @@ tx signed for chain 1 is a *valid mainnet* transaction), the token decimals, and
 the token contract, so those are what these pin.
 """
 
+import dataclasses
+
 import pytest
 
 from swapsack.chains.arb import ARB_CHAIN_ID, ARB_TRACKED_TOKENS, ArbAdapter
@@ -195,6 +197,74 @@ def test_arb_native_swap_passes_its_own_chain_gate():
     )
     assert prepared.problems == []
     assert prepared.built.tx["chainId"] == ARB_CHAIN_ID
+
+
+# A synthetic fixture, deliberately not Maya's real ARB router: the test only
+# needs the approve and the deposit to target whatever router the quote names.
+ARB_ROUTER = "0x2222222222222222222222222222222222222222"
+
+
+def test_arb_token_swap_rescales_by_this_chains_decimals_and_passes_its_gate(
+    monkeypatch,
+):
+    """The only ARB path where a per-chain constant rescales the *amount*.
+
+    A token source is an approve + ``router.depositWithExpiry`` pair, and the
+    deposit's value is ``request.amount * 10**decimals // 10**8``. Every other
+    ARB path moves either the 18-decimal native coin or a fixed number of
+    token units; this one multiplies by the tracked-token table. Inherit BSC's
+    18 by mistake and a 1 USDC swap deposits 1e12 USDC — which the contract
+    would simply fail, but a *smaller* wrong exponent would silently overspend.
+
+    Pinned here because the native-swap test above cannot reach this branch:
+    ``build_and_verify`` dispatches on ``"-" in request.from_asset``.
+    """
+    from swapsack.chains.eth import APPROVE_SELECTOR, DEPOSIT_SELECTOR, _decode_call
+    from swapsack.swap import SwapRequest
+
+    adapter = ArbAdapter()
+    # The decimals must come from the trusted table, never from an RPC: with
+    # the table gone, an online run would still read 6 off the real contract.
+    monkeypatch.setattr(
+        adapter, "fetch_token_decimals", lambda token: pytest.fail("RPC")
+    )
+    dest = "0x1111111111111111111111111111111111111111"
+    quote = dataclasses.replace(_arb_swap_quote(dest), router=ARB_ROUTER)
+    prepared = adapter.build_and_verify(
+        quote=quote,
+        request=SwapRequest(
+            from_asset=f"ARB.USDC-{ARB_TRACKED_TOKENS[0][1].upper()}",
+            to_asset="BTC.BTC",
+            amount=100_000_000,  # 1e8 units -> 1.0 USDC
+            destination=dest,
+        ),
+        now=0,
+        mnemonic=MNEMONIC,
+        nonce=7,
+        gas=60000,
+        max_fee_per_gas=20_000_000_000,
+        max_priority_fee_per_gas=1_000_000_000,
+        max_fee_wei=10**17,
+    )
+    assert prepared.problems == []
+    assert prepared.built.approve_tx["chainId"] == ARB_CHAIN_ID
+    assert prepared.built.deposit_tx["chainId"] == ARB_CHAIN_ID
+    # 1e8 wallet units of a 6-decimal token = 1_000_000 native units, not 1e18.
+    assert prepared.built.native_amount == 1_000_000
+    _, _, deposited, _, _ = _decode_call(
+        prepared.built.deposit_tx["data"],
+        DEPOSIT_SELECTOR,
+        ["address", "address", "uint256", "string", "uint256"],
+    )
+    assert deposited == 1_000_000
+    # The approve must be for the same router the deposit is sent to, or the
+    # transferFrom inside depositWithExpiry reverts after the approve is live.
+    assert prepared.built.router == prepared.built.deposit_tx["to"] == ARB_ROUTER
+    spender, _ = _decode_call(
+        prepared.built.approve_tx["data"], APPROVE_SELECTOR, ["address", "uint256"]
+    )
+    assert spender.lower() == ARB_ROUTER
+    assert prepared.built.approve_tx["to"].lower() == ARB_TRACKED_TOKENS[0][1]
 
 
 def test_arb_native_lp_deposit_passes_its_own_chain_gate():
