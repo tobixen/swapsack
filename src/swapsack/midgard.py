@@ -3,8 +3,8 @@
 The node API (:mod:`swapsack.thorchain`) only knows a position as it stands
 now. Midgard keeps every action that made it, so it can tell a deposit or a
 withdrawal from a price move or a pool-wide loss, which the redeemable figure
-alone cannot (see "LP yield and EUR P/L for liquidity positions" in
-``docs/TODO.md``). This module fetches those actions; it does no maths.
+alone cannot; :mod:`swapsack.lpyield` does that arithmetic. This module
+fetches those actions and the pool's depth history; it values no position.
 
 THORChain savers come back too: Midgard files a savers deposit or withdraw
 as an ``addLiquidity``/``withdraw`` on the synth pool (``BTC/BTC``), which
@@ -21,6 +21,7 @@ disclosure the node lookups of ``balance`` already make.
 from __future__ import annotations
 
 import dataclasses
+import math
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -39,6 +40,10 @@ DEFAULT_MIDGARDS: dict[str, str] = {
 
 # Midgard's own ceiling for ``limit`` on ``/v2/actions``.
 MIDGARD_PAGE_LIMIT = 50
+
+# Most intervals ``/v2/history/depths`` answers in one go; a longer span is
+# cut at this many from its start, without saying so.
+MIDGARD_HISTORY_LIMIT = 400
 
 # Midgard's action types, mapped to ours. Savers deposits and withdraws share
 # these types (on a synth pool, ``BTC/BTC``), so they come back too; anything
@@ -124,6 +129,70 @@ class LpHistory:
     address: str
     actions: tuple[LpAction, ...]
     truncated: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class DepthInterval:
+    """A pool's depths at the end of one ``/v2/history/depths`` interval.
+
+    ``protocol_depth`` is the RUNE/CACAO side, in its own base units (CACAO
+    1e10). ``pool_units`` is every unit a member's share is a fraction of.
+    """
+
+    start: datetime
+    end: datetime
+    asset_depth: int
+    protocol_depth: int
+    pool_units: int
+
+    @property
+    def index(self) -> float | None:
+        """The value of one pool unit, ``sqrt(asset * protocol) / units``.
+
+        Midgard calls it luvi. A swap moves the price but keeps the product
+        of the depths, and an add or withdraw moves depths and units in
+        step, so only the pool's fees (or a pool-wide loss) change it.
+        ``None`` for an empty pool.
+        """
+        if self.asset_depth <= 0 or self.protocol_depth <= 0 or self.pool_units <= 0:
+            return None
+        return math.sqrt(self.asset_depth * self.protocol_depth) / self.pool_units
+
+    @property
+    def asset_per_protocol(self) -> float:
+        """Asset base units per RUNE/CACAO base unit (0 for an empty pool)."""
+        if self.protocol_depth <= 0:
+            return 0.0
+        return self.asset_depth / self.protocol_depth
+
+
+def _from_epoch(seconds: str | int) -> datetime:
+    return _EPOCH + timedelta(seconds=int(seconds))
+
+
+def parse_depth_history(payload: dict[str, Any]) -> list[DepthInterval]:
+    """A ``/v2/history/depths`` answer's intervals, in Midgard's (oldest
+    first) order.
+
+    The pool's units are Midgard's ``units`` (LP plus synth units), the total
+    a member's share is taken of; THORChain's Midgard has answered negative
+    synth units, hence a negative total, and then the LP units stand in.
+    """
+    intervals = []
+    for entry in payload.get("intervals") or ():
+        units = int(entry.get("units", 0))
+        if units <= 0:
+            units = int(entry.get("liquidityUnits", 0))
+        intervals.append(
+            DepthInterval(
+                start=_from_epoch(entry.get("startTime", 0)),
+                end=_from_epoch(entry.get("endTime", 0)),
+                asset_depth=int(entry.get("assetDepth", 0)),
+                protocol_depth=int(entry.get("runeDepth", 0)),
+                pool_units=units,
+            )
+        )
+    return intervals
 
 
 def _total(legs: tuple[LpLeg, ...], asset: str) -> int:
@@ -264,6 +333,34 @@ class MidgardClient(FailoverHttpClient):
             actions=tuple(reversed(newest_first)),
             truncated=truncated,
         )
+
+    def depth_history(
+        self, pool: str, since: datetime, until: datetime | None = None
+    ) -> list[DepthInterval]:
+        """``pool``'s daily depths from ``since`` to ``until`` (default: now).
+
+        Midgard answers at most :data:`MIDGARD_HISTORY_LIMIT` intervals per
+        request, cut from the start of the span, so a longer span is asked for
+        in pieces, each starting where the last one ended.
+        """
+        end = int((until or datetime.now(UTC)).timestamp())
+        start = int(since.timestamp())
+        intervals: list[DepthInterval] = []
+        while start < end:
+            resp = self._get_with_fallback(
+                f"v2/history/depths/{pool}",
+                params={"interval": "day", "from": start, "to": end},
+            )
+            resp.raise_for_status()
+            page = parse_depth_history(resp.json())
+            intervals.extend(page)
+            if len(page) < MIDGARD_HISTORY_LIMIT:
+                break
+            next_start = int(page[-1].end.timestamp())
+            if next_start <= start:
+                break
+            start = next_start
+        return intervals
 
 
 def midgard_client(

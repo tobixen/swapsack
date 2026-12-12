@@ -312,3 +312,117 @@ def test_savers_actions_are_marked():
     assert add.is_savers
     (plain,), _ = parse_lp_actions(_page([MAYA_ADD]))
     assert not plain.is_savers
+
+
+# --- pool depth history ------------------------------------------------------
+# Shaped like Maya's ``/v2/history/depths/ARB.ETH?interval=day`` (sampled
+# 2026-12-12); the depths are real public pool figures, no member data.
+
+DEPTH_DAY_1 = {
+    "assetDepth": "2109584540",
+    "assetPrice": "18238.029229282936",
+    "assetPriceUSD": "1449.4026962649052",
+    "endTime": "1796947200",
+    "liquidityUnits": "1766384904013788",
+    "luvi": "0.0016126887332539744",
+    "membersCount": "40",
+    "runeDepth": "3847466450216340",
+    "startTime": "1796860800",
+    "synthSupply": "485639",
+    "synthUnits": "203339598810",
+    "units": "1766588243612598",
+}
+DEPTH_DAY_2 = {
+    **DEPTH_DAY_1,
+    "assetDepth": "2093378907",
+    "runeDepth": "3885422574507659",
+    "startTime": "1796947200",
+    "endTime": "1797033600",
+    "units": "1766589817923476",
+}
+# THORChain's Midgard has answered negative synth units, so negative total
+# units and a NaN luvi, for BTC.BTC (2026-12-12).
+DEPTH_NEGATIVE_UNITS = {
+    **DEPTH_DAY_1,
+    "liquidityUnits": "232320343174483",
+    "synthUnits": "-953751142610968",
+    "units": "-721430799436485",
+    "luvi": "NaN",
+}
+
+
+def _depths(*intervals):
+    return {"intervals": list(intervals), "meta": {}}
+
+
+def test_parse_depth_history():
+    from swapsack.midgard import DepthInterval, parse_depth_history
+
+    (day,) = parse_depth_history(_depths(DEPTH_DAY_1))
+    assert isinstance(day, DepthInterval)
+    assert day.start == datetime(2026, 12, 10, tzinfo=UTC)
+    assert day.end == datetime(2026, 12, 11, tzinfo=UTC)
+    assert day.asset_depth == 2109584540
+    assert day.protocol_depth == 3847466450216340
+    assert day.pool_units == 1766588243612598
+    # The same value index Midgard calls luvi: sqrt(asset * rune) / units.
+    assert day.index == pytest.approx(0.0016126887332539744, rel=1e-9)
+    assert day.asset_per_protocol == pytest.approx(2109584540 / 3847466450216340)
+
+
+def test_negative_total_units_fall_back_to_the_lp_units():
+    from swapsack.midgard import parse_depth_history
+
+    (day,) = parse_depth_history(_depths(DEPTH_NEGATIVE_UNITS))
+    assert day.pool_units == 232320343174483
+    assert day.index is not None and day.index > 0
+
+
+def test_an_empty_pool_has_no_index():
+    from swapsack.midgard import parse_depth_history
+
+    empty = {**DEPTH_DAY_1, "assetDepth": "0"}
+    (day,) = parse_depth_history(_depths(empty))
+    assert day.index is None
+
+
+def test_client_asks_for_daily_depths_over_a_span():
+    from swapsack.midgard import MIDGARD_HISTORY_LIMIT
+
+    session = FakeSession(_JsonResp(_depths(DEPTH_DAY_1, DEPTH_DAY_2)))
+    client = MidgardClient("https://midgard.example.com")
+    client._session = session
+    since = datetime(2026, 12, 10, tzinfo=UTC)
+    until = datetime(2026, 12, 12, tzinfo=UTC)
+    depths = client.depth_history("ARB.ETH", since, until)
+    assert session.gets == ["https://midgard.example.com/v2/history/depths/ARB.ETH"]
+    assert session.kwargs[0]["params"] == {
+        "interval": "day",
+        "from": int(since.timestamp()),
+        "to": int(until.timestamp()),
+    }
+    assert [d.end for d in depths] == [
+        datetime(2026, 12, 11, tzinfo=UTC),
+        datetime(2026, 12, 12, tzinfo=UTC),
+    ]
+    assert MIDGARD_HISTORY_LIMIT == 400
+
+
+def test_client_pages_a_span_longer_than_midgard_answers_at_once(monkeypatch):
+    """Midgard cuts a span at 400 intervals from its start, silently."""
+    import swapsack.midgard as midgard
+
+    monkeypatch.setattr(midgard, "MIDGARD_HISTORY_LIMIT", 1)
+    session = FakeSession(
+        _JsonResp(_depths(DEPTH_DAY_1)), _JsonResp(_depths(DEPTH_DAY_2))
+    )
+    client = MidgardClient("https://midgard.example.com")
+    client._session = session
+    since = datetime(2026, 12, 10, tzinfo=UTC)
+    until = datetime(2026, 12, 12, tzinfo=UTC)
+    depths = client.depth_history("ARB.ETH", since, until)
+    assert [kw["params"]["from"] for kw in session.kwargs] == [
+        int(since.timestamp()),
+        int(DEPTH_DAY_1["endTime"]),
+    ]
+    assert len(depths) == 2
