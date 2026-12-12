@@ -23,6 +23,17 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Added
 
+- **`balance --lp-yield`: what each liquidity position earned.** After the
+  sheet, one block per THORChain/Maya position lists its adds and withdraws,
+  the fee yield in the pool's asset net of price moves, its value now, and
+  the profit or loss since the first deposit in `--unit`, each deposit and
+  withdrawal valued at its own day's pool rate and price. Days that look
+  like a pool-wide loss, an unexplained jump or a sharp repricing are listed
+  separately and kept out of the fee yield. The history comes from the
+  network's public Midgard and the prices from CoinGecko; flows older than
+  365 days cannot be priced there, and the P/L then says `n/a` rather than
+  guessing.
+
 - **Cardano (ADA) wallet.** `address` and `balance` show ADA, and it can
   now be sent, swept, swapped from and added as liquidity, through Maya (the
   only network with an ADA pool). The addresses are the ones Yoroi and Eternl

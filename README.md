@@ -103,6 +103,22 @@ zero: USDT-ETH, ETH-ARB, USDC-ARB, AVAX, USDC-AVAX, USDT-AVAX, BNB, DASH, RUNE
   lookup would otherwise tell a third party every asset this wallet holds — and
   prints the amounts alone. A price feed that fails costs you the value column
   and nothing else.
+* `--lp-yield` adds one block per liquidity position after the sheet: its
+  adds and withdraws (each valued in the pool's asset at that day's pool rate,
+  and in `--unit` at that day's price), the **fee yield** net of price moves,
+  the value now, the net result in the asset and the **P/L since the first
+  deposit** in `--unit`. Days that are not plausibly fees are flagged on `!`
+  lines and kept out of the yield: a pool-wide loss (the value index falling
+  more than 0.5 % in a day, as in an exploit), an unexplained jump (more than
+  1 %), and a repricing (the pool's price moving more than 20 % in a day). The
+  member address is shortened on the header, so two positions in one pool can
+  be told apart. The history comes from the network's public Midgard, which
+  sees the position's address (as the node lookups already do), and the
+  prices from CoinGecko, which sees the coin and the span only. A figure that
+  cannot be stated reads `n/a` with the reason on a `?` line: a history that
+  does not add up to the position's units, or a flow older than the 365 days
+  the keyless price feed reaches back. Yield is counted per day, so the day
+  of an add earns nothing and the day of a withdraw counts in full.
 
 **Liquidity (experimental).** `add-liquidity` / `withdraw-liquidity` add or
 remove liquidity on a THORChain pool.  By adding liquidity one will earn a share of that pool's swap fees, but it's not without risks.  As of 2026-06-28 THORChain rejects new liquidity for all assets, probably due to a switch to protocol-owned liquidity (POL).  It's still possible to use `add-liquidity --backend maya`.
@@ -280,6 +296,7 @@ swapsack address                             # BTC / ETH / TRON addresses
 swapsack balance                             # balances across chains, valued in EUR
 swapsack balance --unit BTC                  # …or in BTC / USD / USDT / ETH / SATS
 swapsack balance --zeros --no-price-check    # every row, no external price request
+swapsack balance --lp-yield                  # …plus fee yield and P/L per LP position
 swapsack quote --from ETH --to USDT-TRON --amount 0.02
 swapsack swap  --from ETH --to BTC --amount max          # DRY RUN (sweep)
 swapsack swap  --from BTC --to USDT-TRON --amount 0.001 --confirm

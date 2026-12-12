@@ -416,6 +416,18 @@ def test_parse_liquidity_provider_maya_uses_cacao_field():
     assert pos.protocol_deposit_value == 3727448215686  # from cacao_deposit_value
 
 
+def test_parse_liquidity_provider_keeps_the_protocol_address():
+    """The protocol keys a paired position by its RUNE/CACAO address: the LP
+    report needs it to fetch that position's history, and only it."""
+    thor = parse_liquidity_provider({**THOR_LP, "rune_address": "thor1member"})
+    maya = parse_liquidity_provider({**MAYA_LP, "cacao_address": "maya1member"})
+    assert thor is not None and thor.protocol_address == "thor1member"
+    assert maya is not None and maya.protocol_address == "maya1member"
+    # Absent, or null as Maya answers for an asset-only position: empty.
+    nulled = parse_liquidity_provider({**MAYA_LP, "cacao_address": None})
+    assert nulled is not None and nulled.protocol_address == ""
+
+
 def test_liquidity_position_row_deposit_is_asset_equiv_not_raw_cacao():
     # The protocol-side deposit (cacao) must never surface as a raw "+ N CACAO"
     # the user can't add to ETH; it's converted to asset and folded in. With

@@ -252,6 +252,9 @@ class LiquidityPosition:
     protocol_deposit_value: int = 0
     # RUNE/CACAO waiting for its asset leg (a pending symmetric add).
     pending_protocol: int = 0
+    # The RUNE/CACAO address that keys a paired position; empty for an
+    # asset-only one. Its history (Midgard) is fetched under this address.
+    protocol_address: str = ""
 
 
 def parse_liquidity_provider(payload: dict[str, Any]) -> LiquidityPosition | None:
@@ -279,6 +282,9 @@ def parse_liquidity_provider(payload: dict[str, Any]) -> LiquidityPosition | Non
         protocol_redeem_value=_int(redeem),
         asset_deposit_value=_int(payload.get("asset_deposit_value", "0")),
         protocol_deposit_value=_int(deposit),
+        protocol_address=payload.get("rune_address")
+        or payload.get("cacao_address")
+        or "",
     )
     if not (
         pos.asset_redeem_value

@@ -36,6 +36,7 @@ if TYPE_CHECKING:  # imported for types only — report.py stays a leaf module
     from swapsack.chains.base import BalanceReport
     from swapsack.chains.history import Output, WalletTx
     from swapsack.liquidity import ProtocolPool
+    from swapsack.lpyield import LpReport
     from swapsack.thorchain import LiquidityPosition, PoolProviderPosition
 
 # Column gap. Two spaces reads as a column; one reads as a typo.
@@ -296,6 +297,89 @@ def _totals(
         )
     )
     return cells, unpriced
+
+
+# --- `balance --lp-yield`: one block per liquidity position -----------------
+
+
+def _short_address(address: str) -> str:
+    """Enough of a member address to tell two positions in one pool apart."""
+    return address if len(address) <= 14 else f"{address[:8]}…{address[-4:]}"
+
+
+def _signed(unit: Unit, value: float) -> str:
+    return ("+" if value >= 0 else "-") + unit.format(abs(value))
+
+
+def render_lp_report(report: LpReport, unit: Unit | None) -> list[str]:
+    """A position's flows, fee yield, value and P/L, then the flagged days.
+
+    A figure that cannot be stated reads ``n/a``, and the reason follows on
+    a ``?`` line: a P/L left out without saying why would read as zero.
+    """
+    ticker = short_pool(report.pool).split(".", 1)[-1]
+    since = report.since.strftime("%Y-%m-%d") if report.since else "?"
+    lines = [
+        f"+LP {report.network} {short_pool(report.pool)}  "
+        f"{_short_address(report.member)}  since {since}"
+    ]
+    cells = []
+    for flow in report.flows:
+        sides = [f"{flow.asset:.8f} {ticker}"] if flow.asset else []
+        if flow.protocol:
+            sides.append(f"{flow.protocol:.8f} {report.protocol}")
+        cells.append(
+            (
+                "  " + flow.date.strftime("%Y-%m-%d"),
+                flow.kind + (" (pending)" if flow.pending else ""),
+                " + ".join(sides) or "-",
+                "n/a" if flow.value is None else f"~{flow.value:.8f} {ticker}",
+                unit.format(flow.fiat) if unit and flow.fiat is not None else "",
+            )
+        )
+    lines += align_columns(cells, "<<>><")
+    lines.append(
+        "  fee yield  "
+        + (
+            "n/a"
+            if report.fee_yield is None
+            else f"{report.fee_yield:+.8f} {ticker} (net of price moves)"
+        )
+    )
+    now = "n/a" if report.value_now is None else f"~{report.value_now:.8f} {ticker}"
+    if unit and report.fiat_now is not None:
+        now += f"  {unit.format(report.fiat_now)}"
+    lines.append(f"  now        {now}")
+    asset_pnl = report.asset_pnl
+    lines.append(
+        "  net        "
+        + (
+            "n/a"
+            if asset_pnl is None
+            else f"{asset_pnl:+.8f} {ticker} (each flow at its day's pool rate)"
+        )
+    )
+    if unit is not None:
+        pnl = report.pnl
+        lines.append(
+            "  P/L        "
+            + ("n/a" if pnl is None else f"{_signed(unit, pnl)} since {since}")
+        )
+    for event in report.events:
+        day = event.date.strftime("%Y-%m-%d")
+        if event.kind == "repricing":
+            text = (
+                f"repricing: {ticker} per {report.protocol} {event.change:+.1%} "
+                "in one day"
+            )
+        else:
+            what = "pool-wide loss" if event.kind == "loss" else "unexplained jump"
+            text = f"{what}: value index {event.change:+.2%}"
+            if event.amount is not None:
+                text += f" ({event.amount:+.8f} {ticker}, not in the fee yield)"
+        lines.append(f"  ! {day}  {text}")
+    lines += [f"  ? {problem}" for problem in report.problems]
+    return lines
 
 
 # --- the `history` and `utxos` listings --------------------------------------

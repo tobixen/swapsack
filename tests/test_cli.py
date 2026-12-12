@@ -1296,7 +1296,9 @@ def test_balance_skips_lp_probe_for_poolless_adapters(monkeypatch):
     monkeypatch.setattr(
         cli,
         "_report_liquidity",
-        lambda backends, asset, addrs, protocol=None, rows=None: probed.append(asset),
+        lambda backends, asset, addrs, protocol=None, rows=None, **kw: probed.append(
+            asset
+        ),
     )
     monkeypatch.setattr(cli, "_load_mnemonic", lambda args: (MNEMONIC, ""))
     monkeypatch.setattr(
@@ -1358,7 +1360,7 @@ def test_balance_probes_maya_only_chains_on_maya_only(monkeypatch):
     monkeypatch.setattr(
         cli,
         "_report_liquidity",
-        lambda backends, asset, addrs, protocol=None, rows=None: probed.append(
+        lambda backends, asset, addrs, protocol=None, rows=None, **kw: probed.append(
             (asset, tuple(b.name for b in backends))
         ),
     )
@@ -1428,7 +1430,9 @@ def test_balance_probes_rune_pool_on_maya(monkeypatch):
     monkeypatch.setattr(
         cli,
         "_report_liquidity",
-        lambda backends, asset, addrs, protocol=None, rows=None: probed.append(asset),
+        lambda backends, asset, addrs, protocol=None, rows=None, **kw: probed.append(
+            asset
+        ),
     )
     monkeypatch.setattr(cli, "_token_rows_with_pools", lambda a, m: [])
     monkeypatch.setattr(cli, "_load_mnemonic", lambda args: (MNEMONIC, ""))
@@ -4414,8 +4418,8 @@ def test_balance_passes_the_derived_protocol_addresses(monkeypatch):
     monkeypatch.setattr(
         cli,
         "_report_liquidity",
-        lambda backends, asset, addrs, protocol_addresses=None, rows=None: seen.append(
-            protocol_addresses
+        lambda backends, asset, addrs, protocol_addresses=None, rows=None, **kw: (
+            seen.append(protocol_addresses)
         ),
     )
     monkeypatch.setattr(cli, "_token_rows_with_pools", lambda a, m: [])
@@ -5114,7 +5118,7 @@ def test_balance_keeps_each_lp_row_under_its_own_token(monkeypatch, capsys):
                 BalanceReport(symbol="USDC-ETH", confirmed=0, decimals=6),
             ]
 
-    def fake_lp(backends, asset, addrs, protocol_addresses=None, rows=None):
+    def fake_lp(backends, asset, addrs, protocol_addresses=None, rows=None, **kw):
         # Only the USDC pool holds a position.
         if asset.startswith("ETH.USDC"):
             rows.append(Row(label="  +LP maya ETH.USDC", amount=5.0, lp=True))
@@ -7765,3 +7769,182 @@ def test_resolve_destination_pays_the_canonical_form():
         _resolve_destination(args, mnemonic=None)
         == "ltc1qjmxnz78nmc8nq77wuxh25n2es7rzm5c2rkk4wh"
     )
+
+
+# --- `balance --lp-yield` -----------------------------------------------------
+
+
+def test_report_liquidity_hands_over_the_positions_it_found(capsys):
+    """The LP report needs the position itself, not its sheet row."""
+    import swapsack.cli as cli
+
+    client = _FakeLpClient({PROTOCOL_ADDRESS: SYMMETRIC_BY_PROTOCOL_ADDRESS})
+    found: list = []
+    cli._report_liquidity(
+        [_FakeLpBackend("maya", client)],
+        USDC_POOL,
+        (EVM_ADDRESS,),
+        {"maya": PROTOCOL_ADDRESS},
+        [],
+        found=found,
+    )
+    ((network, position, ratio),) = found
+    assert network == "maya"
+    assert position.protocol_address == PROTOCOL_ADDRESS
+    assert ratio == _FakePool.asset_per_protocol
+
+
+def test_balance_offers_lp_yield():
+    args = build_parser().parse_args(["balance", "--lp-yield"])
+    assert args.lp_yield
+    assert not build_parser().parse_args(["balance"]).lp_yield
+
+
+class _FakeMidgard:
+    def __init__(self, history, depths):
+        self.history = history
+        self.depths = depths
+        self.asked: list = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def lp_actions(self, address, pool=None):
+        self.asked.append(("actions", address, pool))
+        return self.history
+
+    def depth_history(self, pool, since, until=None):
+        self.asked.append(("depths", pool, since))
+        return self.depths
+
+
+def _lp_fixture():
+    from datetime import UTC, datetime
+
+    from swapsack.midgard import Coin, DepthInterval, LpAction, LpHistory, LpLeg
+    from swapsack.thorchain import parse_liquidity_provider
+
+    position = parse_liquidity_provider(SYMMETRIC_BY_PROTOCOL_ADDRESS)
+    add = LpAction(
+        kind="add",
+        status="success",
+        pool=USDC_POOL,
+        height=1,
+        date=datetime(2026, 12, 1, 12, tzinfo=UTC),
+        units=position.units,
+        memo="",
+        inbound=(
+            LpLeg(PROTOCOL_ADDRESS, "AA" * 32, (Coin("MAYA.CACAO", 1770000000000),)),
+            LpLeg(EVM_ADDRESS.lower(), "BB" * 32, (Coin(USDC_POOL, 2000000000),)),
+        ),
+        outbound=(),
+    )
+    depth = DepthInterval(
+        start=datetime(2026, 12, 1, tzinfo=UTC),
+        end=datetime(2026, 12, 2, tzinfo=UTC),
+        asset_depth=12307228398328,
+        protocol_depth=15843294717816223,
+        pool_units=11192996888185660,
+    )
+    return position, LpHistory(PROTOCOL_ADDRESS, (add,)), [depth]
+
+
+def test_lp_yield_asks_midgard_for_the_positions_own_key(monkeypatch):
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+
+    position, history, depths = _lp_fixture()
+    fake = _FakeMidgard(history, depths)
+    networks = []
+    monkeypatch.setattr(
+        midgard, "midgard_client", lambda n, **kw: networks.append(n) or fake
+    )
+    lines = cli._lp_yield_lines([("maya", position, 0.113)], None, {})
+    assert networks == ["maya"]
+    assert fake.asked[0] == ("actions", PROTOCOL_ADDRESS, USDC_POOL)
+    assert fake.asked[1][:2] == ("depths", USDC_POOL)
+    text = "\n".join(lines)
+    assert "+LP maya ETH.USDC" in text
+    assert "add" in text and "fee yield" in text
+    # No unit: the price check is off, so nothing priced and no P/L line.
+    assert "P/L" not in text
+
+
+def test_lp_yield_prices_the_flows_in_the_unit(monkeypatch):
+    from datetime import UTC, datetime
+
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    import swapsack.pricefeed as pricefeed
+
+    position, history, depths = _lp_fixture()
+    monkeypatch.setattr(
+        midgard, "midgard_client", lambda n, **kw: _FakeMidgard(history, depths)
+    )
+    asked = []
+
+    class FakeFeed:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def history(self, coin_id, vs, since, **kw):
+            asked.append((coin_id, vs))
+            return [(datetime(2026, 12, 1, tzinfo=UTC), 0.9)]
+
+    monkeypatch.setattr(pricefeed, "PriceFeed", FakeFeed)
+    lines = cli._lp_yield_lines(
+        [("maya", position, 0.113)], cli_unit(), {"USDC-ETH": 0.95}
+    )
+    assert asked == [("usd-coin", "eur")]
+    text = "\n".join(lines)
+    assert "P/L" in text and "€" in text
+
+
+def test_lp_yield_survives_a_dead_midgard(monkeypatch, capsys):
+    import niquests
+
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+
+    position, _, _ = _lp_fixture()
+
+    class Dead(_FakeMidgard):
+        def lp_actions(self, address, pool=None):
+            raise niquests.exceptions.ConnectionError("down")
+
+    monkeypatch.setattr(midgard, "midgard_client", lambda n, **kw: Dead(None, []))
+    lines = cli._lp_yield_lines([("maya", position, 0.113)], None, {})
+    assert any("unavailable" in line for line in lines)
+
+
+def test_balance_lp_yield_prints_a_block_per_position_after_the_sheet(
+    monkeypatch, capsys
+):
+    import swapsack.cli as cli
+    from swapsack.chains.base import BalanceReport
+
+    _fake_sheet_adapters(
+        monkeypatch,
+        reports=[BalanceReport(symbol="ETH", confirmed=10**18, decimals=18)],
+    )
+    monkeypatch.setattr(cli, "_sheet_prices", lambda args, rows: (None, {}))
+    handed = []
+    monkeypatch.setattr(
+        cli,
+        "_lp_yield_lines",
+        lambda found, unit, prices: handed.append(found) or ["LP-BLOCK"],
+    )
+    assert cli.cmd_balance(build_parser().parse_args(["balance", "--lp-yield"])) == 0
+    out = capsys.readouterr().out
+    assert out.rstrip().endswith("LP-BLOCK")
+    assert handed == [[]]
+    # Without the flag, no Midgard round-trips at all.
+    handed.clear()
+    assert cli.cmd_balance(build_parser().parse_args(["balance"])) == 0
+    assert handed == []

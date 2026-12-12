@@ -593,6 +593,8 @@ def cmd_balance(args: argparse.Namespace) -> int:
     # under the protocol-chain address, not the asset address (see below).
     protocol_addresses = _protocol_lp_addresses(mnemonic, passphrase)
     rows: list = []
+    # (backend name, position, asset per RUNE/CACAO) for `--lp-yield`.
+    found: list = []
     try:
         for adapter in _wallet_adapters(args, passphrase):
             print(f" {adapter.chain}", end="", file=sys.stderr, flush=True)
@@ -648,6 +650,7 @@ def cmd_balance(args: argparse.Namespace) -> int:
                         report.addresses,
                         protocol_addresses,
                         rows,
+                        found=found,
                     )
                 # A token's balance and that token's LP position are emitted
                 # together, in that order. The sheet indents an LP line under
@@ -665,6 +668,7 @@ def cmd_balance(args: argparse.Namespace) -> int:
                             report.addresses,
                             protocol_addresses,
                             rows,
+                            found=found,
                         )
     finally:
         print(file=sys.stderr, flush=True)  # close the progress line
@@ -675,7 +679,91 @@ def cmd_balance(args: argparse.Namespace) -> int:
         rows, unit=unit, prices=prices, show_zeros=getattr(args, "zeros", False)
     ):
         print(line)
+    if getattr(args, "lp_yield", False):
+        for line in _lp_yield_lines(found, unit, prices):
+            print(line)
     return 0
+
+
+def _lp_yield_lines(
+    found: list,
+    unit,  # noqa: ANN001 (pricefeed.Unit | None: None = no price check)
+    sheet_prices: dict[str, float],
+) -> list[str]:
+    """One `balance --lp-yield` block per position `balance` found.
+
+    Each position's adds and withdraws, and its pool's daily depths, come
+    from that network's public Midgard, which learns the position's key
+    address: the disclosure the node's LP lookups already make. Then, unless
+    the price check is off (``unit`` is None), one CoinGecko price series per
+    asset, covering the oldest position in it: it learns the coin and the
+    span, never an address. A lookup that fails costs that position's block
+    (or its prices), never the sheet already printed.
+    """
+    from datetime import timedelta
+
+    from swapsack import midgard
+    from swapsack.lpyield import lp_report, member_actions
+    from swapsack.pricefeed import COINGECKO_IDS, PriceFeed
+    from swapsack.report import render_lp_report, short_pool
+
+    lines: list[str] = []
+    fetched = []
+    for network, position, ratio in found:
+        member = position.protocol_address or position.asset_address
+        try:
+            with midgard.midgard_client(network) as client:
+                history = client.lp_actions(member, pool=position.pool)
+                actions = member_actions(history.actions, position)
+                depths = (
+                    client.depth_history(
+                        position.pool, actions[0].date - timedelta(days=1)
+                    )
+                    if actions
+                    else []
+                )
+        except HTTP_ERRORS as exc:
+            lines += [
+                "",
+                f"+LP {network} {short_pool(position.pool)}: "
+                f"history unavailable ({exc})",
+            ]
+            continue
+        fetched.append((network, position, ratio, member, history, actions, depths))
+
+    series: dict[str, list] = {}
+    if unit is not None:
+        starts: dict[str, object] = {}
+        for _, position, _, _, _, actions, _ in fetched:
+            coin = COINGECKO_IDS.get(_POOL_ASSET_KEYS.get(position.pool, ""))
+            if coin and actions:
+                first = actions[0].date - timedelta(days=1)
+                starts[coin] = min(starts.get(coin, first), first)
+        for coin, since in starts.items():
+            try:
+                with PriceFeed() as feed:
+                    series[coin] = feed.history(coin, unit.vs, since)
+            except (*HTTP_ERRORS, OSError, KeyError, ValueError, TypeError) as exc:
+                print(f"price history for {coin} failed ({exc})", file=sys.stderr)
+                series[coin] = []
+
+    for network, position, ratio, member, history, actions, depths in fetched:
+        key = _POOL_ASSET_KEYS.get(position.pool, "")
+        report = lp_report(
+            position,
+            actions,
+            depths,
+            network=network,
+            member=member,
+            protocol_ratio_now=ratio,
+            prices=series.get(COINGECKO_IDS.get(key, ""), [])
+            if unit is not None
+            else None,
+            price_now=sheet_prices.get(key) if unit is not None else None,
+            truncated=history.truncated,
+        )
+        lines += ["", *render_lp_report(report, unit)]
+    return lines
 
 
 def _sheet_prices(  # noqa: ANN202 (tuple[pricefeed.Unit | None, dict[str, float]])
@@ -872,8 +960,12 @@ def _report_liquidity(
     addresses: tuple[str, ...],
     protocol_addresses: dict[str, str] | None = None,
     rows: list | None = None,
+    found: list | None = None,
 ) -> None:
     """Append a row for any LP position the wallet's addresses hold in ``asset``.
+
+    ``found``, if given, also gets ``(backend name, position, asset per
+    RUNE/CACAO or None)`` per position, for ``balance --lp-yield``.
 
     Liquidity can sit on either backend, so every address is probed against all
     of them. A position is keyed by the L1 sender; for BTC that's not knowable
@@ -932,6 +1024,8 @@ def _report_liquidity(
                     protocol_price_in_asset=price,
                 )
             )
+            if found is not None:
+                found.append((backend.name, position, price))
 
 
 def _derivable_chain(to_: str) -> str:
@@ -5300,6 +5394,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--zeros",
         action="store_true",
         help="show rows worth nothing instead of naming them on one line",
+    )
+    s.add_argument(
+        "--lp-yield",
+        action="store_true",
+        help="after the sheet, report each liquidity position: its adds and "
+        "withdraws, fee yield net of price moves, value now, P/L since the "
+        "first deposit in --unit, and flagged pool-wide days (losses, "
+        "repricings). Asks the network's public Midgard for the history",
     )
     _add_price_check_args(s)
     s.set_defaults(func=cmd_balance)

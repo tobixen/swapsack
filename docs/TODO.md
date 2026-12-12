@@ -488,51 +488,30 @@ So no `~` marker; an unconfirmed row simply shows today's rate.
 
 ## LP yield and EUR P/L for liquidity positions
 
-`balance` shows each LP position's redeemable amount, its deposit re-valued
-at today's pool rate, and (newer versions) its EUR value. Whether a pool
-actually pays, and whether the position made money, has so far been worked
-out by an external script that parses saved `balance` output over time. That
-script has to guess at things swapsack knows, and every guess has failed on
-real data:
+Delivered as `balance --lp-yield` (`swapsack.lpyield`, rendered by
+`report.render_lp_report`): per position, the Midgard adds and withdraws,
+the fee yield from the pool's value index (`sqrt(asset*protocol)/units`) per
+day held, flagged pool-wide days, the value now and the P/L since the first
+deposit, each flow valued at its own day's pool rate and CoinGecko price
+(`market_chart/range`, one request per asset). What is still open:
 
-- **Deposit vs. price move vs. loss.** From the printed figures alone, a
-  liquidity add, a CACAO/RUNE price rise and a withdrawal can look the same:
-  each moves redeemable and deposited by the same amount. A withdrawal and a
-  pool-wide loss also look alike: during the 2026-08-18 Maya exploit, one
-  pool's figures fell exactly as a withdrawal would. Swapsack has the
-  member's deposit and withdraw history (Midgard actions), so it can tell
-  them apart outright.
-- **Which position is which.** Two positions in one pool (from two addresses)
-  print identical labels. The script matches them by deposit size. Swapsack
-  knows the member address.
-- **Snapshots are irregular.** A multi-day gap looks like one sudden event.
-  With the action history and pool depth history, the yield can be computed
-  per period without depending on when someone happened to run `balance`.
-- **EUR P/L since the deposit** needs the EUR value at deposit time, which is
-  exactly what [EUR value at the time in `history`](#eur-value-at-the-time-in-history)
-  provides. Until then, the best available is "since the first snapshot with
-  a € column".
-
-Shape: an `lp` (or `balance --lp-yield`) report per position with fee yield
-(asset units, net of price), EUR P/L since deposit, deposits and withdrawals
-listed, and pool-wide events (repricing, exploit losses) flagged separately.
-Depends on the EUR-at-the-time work.
-
-Progress:
-
-- **Done (2026-12-10): the action history.** `swapsack.midgard` fetches one
-  member address's adds and withdraws from THORChain's or Maya's public
-  Midgard (`midgard_client("thorchain" | "maya").lp_actions(address,
-  pool=None)`), oldest first, as typed `LpAction`s: pool,
-  height, UTC date, signed unit change, the coins in and out per address
-  and txid, and for a withdraw its basis points, network fees and ILP. A
-  history is complete unless `truncated` is set (a throttle, or a page
-  token Midgard does not honour). THORChain savers actions come back too,
-  marked `is_savers`. Nothing calls it yet; amounts are Midgard's raw base
-  units (CACAO 1e10).
-- **Left:** pool depth history (`/v2/history/depths/{pool}`) for per-period
-  yield, matching a member's actions to the `balance` position (asset vs.
-  RUNE/CACAO address, see `_report_liquidity`), and the report itself.
+- **The thresholds are guesses.** A pool-wide loss is a value-index drop of
+  more than 0.5 % in a day, a jump more than 1 %, a repricing a pool price
+  move of more than 20 % (`lpyield.LOSS_THRESHOLD` etc.). On Maya's
+  `ARB.ETH` (2025-02 to 2026-12) 0.1 % flagged a dozen 0.1-0.5 % dips,
+  hence 0.5 %; the 2026-08-18 exploit day shows as a +20.7 % *jump* (the
+  CACAO side swelled) together with a -72 % repricing, and 2026-09-30 as a
+  -41 % loss. Re-tune against real positions.
+- **Daily granularity.** The day of an add earns nothing and the day of a
+  withdraw counts in full. Hourly depths would fix it at 24x the requests.
+- **Flows older than 365 days have no price** (keyless CoinGecko limit), so
+  such a position's P/L reads `n/a`. A keyed source, or the pool's own
+  `assetPriceUSD` from Midgard times a USD/EUR series, would reach further.
+- **Only positions open now are reported** (the ones `balance` finds); a
+  fully withdrawn position's realised P/L is not shown.
+- **The `history` side of the EUR-at-the-time work** is not done: the
+  price-series helpers it needs (`PriceFeed.history`, `price_at`) now exist,
+  so it is the batching per 90 days and the column that remain.
 
 ## Throttling: pacing a deep walk, and the single-endpoint case
 
