@@ -493,7 +493,9 @@ Delivered as `balance --lp-yield` (`swapsack.lpyield`, rendered by
 the fee yield from the pool's value index (`sqrt(asset*protocol)/units`) per
 day held, flagged pool-wide days, the value now and the P/L since the first
 deposit, each flow valued at its own day's pool rate and CoinGecko price
-(`market_chart/range`, one request per asset). What is still open:
+(`swapsack.pricecache`: saved `balance` sheets and a local store first,
+then CoinGecko `market_chart/range` windows, sampled by age and movement,
+under a per-report request cap). What is still open:
 
 - **The thresholds are guesses.** A pool-wide loss is a value-index drop of
   more than 0.5 % in a day, a jump more than 1 %, a repricing a pool price
@@ -502,16 +504,19 @@ deposit, each flow valued at its own day's pool rate and CoinGecko price
   hence 0.5 %; the 2026-08-18 exploit day shows as a +20.7 % *jump* (the
   CACAO side swelled) together with a -72 % repricing, and 2026-09-30 as a
   -41 % loss. Re-tune against real positions.
-- **Daily granularity.** The day of an add earns nothing and the day of a
-  withdraw counts in full. Hourly depths would fix it at 24x the requests.
-- **Flows older than 365 days have no price** (keyless CoinGecko limit), so
-  such a position's P/L reads `n/a`. A keyed source, or the pool's own
-  `assetPriceUSD` from Midgard times a USD/EUR series, would reach further.
+- **Daily granularity of the pool depths.** The day of an add earns
+  nothing and the day of a withdraw counts in full. The prices are sampled
+  adaptively; the depths (Midgard) are not yet.
+- **The sampling constants are first guesses** (`pricecache`: stable = 2 %
+  between the samples around a moment; hourly for the last day, daily to 90
+  days, weekly beyond; 5 requests per report).
+- **Flows older than 365 days have no price** unless a saved sheet covers
+  them (keyless CoinGecko limit); the P/L then reads `n/a`, by decision.
 - **Only positions open now are reported** (the ones `balance` finds); a
-  fully withdrawn position's realised P/L is not shown.
+  fully withdrawn position's realised P/L is a separate task.
 - **The `history` side of the EUR-at-the-time work** is not done: the
-  price-series helpers it needs (`PriceFeed.history`, `price_at`) now exist,
-  so it is the batching per 90 days and the column that remain.
+  price store and sampler it needs (`pricecache.resolve`) now exist, so it is
+  the column that remains.
 
 ## Throttling: pacing a deep walk, and the single-endpoint case
 

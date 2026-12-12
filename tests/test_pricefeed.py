@@ -278,21 +278,6 @@ def test_parse_price_history_skips_malformed_points():
     assert parse_price_history({"error": "nope"}) == []
 
 
-def test_price_at_takes_the_last_point_not_after_the_moment():
-    from datetime import UTC, datetime, timedelta
-
-    from swapsack.pricefeed import parse_price_history, price_at
-
-    series = parse_price_history(RANGE_BODY)
-    noon = datetime(2026, 12, 11, 12, tzinfo=UTC)
-    assert price_at(series, noon) == 1346.25
-    # Before the series starts: no price, never the nearest later one.
-    assert price_at(series, datetime(2026, 12, 9, tzinfo=UTC)) is None
-    # Too long after the last point: a gap is no price, not a stale one.
-    late = datetime(2026, 12, 12, tzinfo=UTC) + timedelta(days=3)
-    assert price_at(series, late) is None
-
-
 def test_the_history_lookup_asks_for_the_span_in_the_unit():
     from datetime import UTC, datetime
 
@@ -328,3 +313,17 @@ def test_the_history_lookup_stays_inside_the_keyless_year():
     start = session.kwargs[0]["params"]["from"]
     assert MAX_HISTORY_DAYS == 365
     assert now.timestamp() - start < MAX_HISTORY_DAYS * 86400
+
+
+def test_the_history_lookup_can_end_before_now():
+    """A narrow window around one moment, for the adaptive sampling."""
+    from datetime import UTC, datetime
+
+    feed = PriceFeed()
+    session = FakeSession(_RangeBody())
+    feed._session = session  # type: ignore[assignment]
+    since = datetime(2026, 12, 10, tzinfo=UTC)
+    until = datetime(2026, 12, 11, tzinfo=UTC)
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+    feed.history("ethereum", "eur", since, until=until, now=now)
+    assert session.kwargs[0]["params"]["to"] == int(until.timestamp())

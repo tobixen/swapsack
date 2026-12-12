@@ -325,7 +325,7 @@ def test_units_that_do_not_reconcile_withhold_yield_and_pnl():
         [_add(D0 + DAY / 2)],
         [_day(0), _day(1, A0 * 1.001, R0 * 1.001)],
         position=_position(units=2 * UNITS),
-        prices=[(D0, 1000.0)],
+        prices={D0 + DAY / 2: 1000.0},
         price_now=1000.0,
     )
     assert report.fee_yield is None
@@ -339,7 +339,7 @@ def test_a_truncated_history_withholds_yield_and_pnl():
         [_add(D0 + DAY / 2)],
         [_day(0)],
         truncated=True,
-        prices=[(D0, 1000.0)],
+        prices={D0 + DAY / 2: 1000.0},
         price_now=1000.0,
     )
     assert report.fee_yield is None
@@ -371,7 +371,7 @@ def test_pnl_values_each_flow_at_its_own_day_s_price():
             asset_redeem_value=ETH // 2,
             protocol_redeem_value=5_000 * CAC,
         ),
-        prices=[(D0, 1000.0), (D0 + DAY, 1200.0)],
+        prices={D0 + DAY / 2: 1000.0, D0 + DAY + DAY / 2: 1200.0},
         price_now=1500.0,
     )
     assert [f.fiat for f in report.flows] == [
@@ -390,12 +390,15 @@ def test_an_unpriced_deposit_leaves_no_pnl_rather_than_a_guess():
     report = _report(
         [_add(D0 + DAY / 2)],
         [_day(0)],
-        prices=[(D0 + 5 * DAY, 1000.0)],
+        prices={D0 + 5 * DAY: 1000.0},
         price_now=1000.0,
+        unpriced_reason="price request limit (5) reached",
     )
     assert report.flows[0].fiat is None
     assert report.pnl is None
-    assert any("price" in p for p in report.problems)
+    assert any(
+        "no price for 2026-12-01" in p and "limit (5)" in p for p in report.problems
+    )
 
 
 def test_no_price_check_means_no_fiat_and_no_complaint():
@@ -435,7 +438,7 @@ def test_render_lp_report():
             _day(1, A0 * 1.001, R0 * 1.001),
             _day(2, A0 * 1.001 * 0.95, R0 * 1.001 * 0.95),
         ],
-        prices=[(D0, 1000.0)],
+        prices={D0 + DAY / 2: 1000.0},
         price_now=1100.0,
     )
     text = "\n".join(render_lp_report(report, PRICE_UNITS["EUR"]))

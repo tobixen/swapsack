@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 
 from swapsack.net import HttpClient
@@ -217,12 +217,6 @@ def parse_prices(
 # that starts earlier outright (error 10012), rather than shortening it.
 MAX_HISTORY_DAYS = 365
 
-# A price point older than this before the moment asked about is no price:
-# the series is daily for a span over 90 days, so two days is one missed point.
-MAX_HISTORY_GAP = timedelta(days=2)
-
-PriceSeries = Sequence[tuple[datetime, float]]
-
 
 def parse_price_history(payload: dict) -> list[tuple[datetime, float]]:
     """``[(when, price)]`` from a ``market_chart/range`` body, oldest first.
@@ -236,21 +230,6 @@ def parse_price_history(payload: dict) -> list[tuple[datetime, float]]:
         except (TypeError, ValueError):
             continue
     return sorted(series)
-
-
-def price_at(
-    series: PriceSeries, when: datetime, *, max_gap: timedelta = MAX_HISTORY_GAP
-) -> float | None:
-    """The last price in ``series`` at or before ``when``, if it is no more
-    than ``max_gap`` old; ``None`` otherwise, never a later or a stale one."""
-    best: tuple[datetime, float] | None = None
-    for point in series:
-        if point[0] > when:
-            break
-        best = point
-    if best is None or when - best[0] > max_gap:
-        return None
-    return best[1]
 
 
 def market_out(amount_in: float, price_in: float, price_out: float) -> float:
@@ -319,26 +298,29 @@ class PriceFeed(HttpClient):
         vs: str,
         since: datetime,
         *,
+        until: datetime | None = None,
         now: datetime | None = None,
     ) -> list[tuple[datetime, float]]:
-        """``coin_id``'s price in ``vs`` from ``since`` to now, oldest first.
+        """``coin_id``'s price in ``vs`` from ``since`` to ``until`` (default:
+        now), oldest first.
 
-        One request, however long the span: hourly points up to 90 days,
-        daily beyond. A start further back than :data:`MAX_HISTORY_DAYS` is
-        moved up to it, so the older days go unpriced rather than the whole
-        span being refused.
+        One request, however long the span: 5-minute points for a span of up
+        to a day, hourly up to 90 days, daily beyond (at any age). A start
+        further back than :data:`MAX_HISTORY_DAYS` is moved up to it, so the
+        older days go unpriced rather than the whole span being refused.
         """
         now = now or datetime.now(UTC)
         earliest = now - timedelta(days=MAX_HISTORY_DAYS) + timedelta(hours=1)
         start = max(since, earliest)
-        if start >= now:
+        end = min(until or now, now)
+        if start >= end:
             return []
         resp = self._get(
             f"{self.base_url}/coins/{coin_id}/market_chart/range",
             params={
                 "vs_currency": vs,
                 "from": int(start.timestamp()),
-                "to": int(now.timestamp()),
+                "to": int(end.timestamp()),
             },
         )
         resp.raise_for_status()

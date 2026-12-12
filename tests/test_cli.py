@@ -7873,7 +7873,7 @@ def test_lp_yield_asks_midgard_for_the_positions_own_key(monkeypatch):
     assert "P/L" not in text
 
 
-def test_lp_yield_prices_the_flows_in_the_unit(monkeypatch):
+def test_lp_yield_prices_the_flows_in_the_unit(monkeypatch, tmp_path):
     from datetime import UTC, datetime
 
     import swapsack.cli as cli
@@ -7893,17 +7893,125 @@ def test_lp_yield_prices_the_flows_in_the_unit(monkeypatch):
         def __exit__(self, *exc):
             return False
 
-        def history(self, coin_id, vs, since, **kw):
+        def history(self, coin_id, vs, since, until=None, **kw):
             asked.append((coin_id, vs))
-            return [(datetime(2026, 12, 1, tzinfo=UTC), 0.9)]
+            return [
+                (datetime(2026, 12, 1, 11, 30, tzinfo=UTC), 0.9),
+                (datetime(2026, 12, 1, 12, 30, tzinfo=UTC), 0.9),
+            ]
 
     monkeypatch.setattr(pricefeed, "PriceFeed", FakeFeed)
+    from swapsack.pricecache import PriceCache
+
+    cache = PriceCache(tmp_path / "prices.jsonl")
+    kw = {
+        "snapshots": str(tmp_path / "balance*"),
+        "cache": cache,
+        "max_requests": 3,
+    }
     lines = cli._lp_yield_lines(
-        [("maya", position, 0.113)], cli_unit(), {"USDC-ETH": 0.95}
+        [("maya", position, 0.113)], cli_unit(), {"USDC-ETH": 0.95}, **kw
     )
     assert asked == [("usd-coin", "eur")]
     text = "\n".join(lines)
-    assert "P/L" in text and "€" in text
+    assert "P/L" in text and "n/a" not in text.split("P/L")[1].splitlines()[0]
+    # Fetched once, kept: the second report makes no request at all.
+    assert cache.points("usd-coin", "eur")
+    asked.clear()
+    cli._lp_yield_lines(
+        [("maya", position, 0.113)], cli_unit(), {"USDC-ETH": 0.95}, **kw
+    )
+    assert asked == []
+
+
+def test_lp_yield_survives_an_unwritable_price_cache(monkeypatch, tmp_path, capsys):
+    from datetime import UTC, datetime
+
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    import swapsack.pricefeed as pricefeed
+    from swapsack.pricecache import PriceCache
+
+    position, history, depths = _lp_fixture()
+    monkeypatch.setattr(
+        midgard, "midgard_client", lambda n, **kw: _FakeMidgard(history, depths)
+    )
+    monkeypatch.setattr(
+        pricefeed.PriceFeed,
+        "history",
+        lambda *a, **kw: [(datetime(2026, 12, 1, 12, tzinfo=UTC), 0.9)],
+        raising=False,  # the suite's stand-in feed has no history
+    )
+    (tmp_path / "file").write_text("")
+    lines = cli._lp_yield_lines(
+        [("maya", position, 0.113)],
+        cli_unit(),
+        {"USDC-ETH": 0.95},
+        snapshots=str(tmp_path / "balance*"),
+        cache=PriceCache(tmp_path / "file" / "prices.jsonl"),
+    )
+    assert "P/L" in "\n".join(lines)
+    assert "could not be saved" in capsys.readouterr().err
+
+
+def test_lp_yield_prices_from_a_saved_balance_sheet_first(monkeypatch, tmp_path):
+    """A sheet the user saved near the deposit is a price sample already."""
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    import swapsack.pricefeed as pricefeed
+    from swapsack.pricecache import PriceCache
+
+    position, history, depths = _lp_fixture()
+    monkeypatch.setattr(
+        midgard, "midgard_client", lambda n, **kw: _FakeMidgard(history, depths)
+    )
+
+    class NoFeed:
+        def __init__(self, *a, **kw):
+            raise AssertionError("no request may be made")
+
+    monkeypatch.setattr(pricefeed, "PriceFeed", NoFeed)
+    from datetime import UTC, datetime
+
+    taken = datetime(2026, 12, 1, 12, tzinfo=UTC).astimezone()
+    name = taken.strftime("balance.%Y-%m-%dT%H%M")
+    (tmp_path / name).write_text("USDC-ETH                     20.00000000    €18.00\n")
+    lines = cli._lp_yield_lines(
+        [("maya", position, 0.113)],
+        cli_unit(),
+        {"USDC-ETH": 0.95},
+        snapshots=str(tmp_path / "balance*"),
+        cache=PriceCache(tmp_path / "prices.jsonl"),
+        max_requests=3,
+    )
+    assert "€" in "\n".join(lines).split("since")[1].splitlines()[1]
+
+
+def test_lp_yield_stops_at_the_request_limit(monkeypatch, tmp_path):
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    from swapsack.pricecache import PriceCache
+
+    position, history, depths = _lp_fixture()
+    monkeypatch.setattr(
+        midgard, "midgard_client", lambda n, **kw: _FakeMidgard(history, depths)
+    )
+    lines = cli._lp_yield_lines(
+        [("maya", position, 0.113)],
+        cli_unit(),
+        {"USDC-ETH": 0.95},
+        snapshots=str(tmp_path / "balance*"),
+        cache=PriceCache(tmp_path / "prices.jsonl"),
+        max_requests=0,
+    )
+    assert any("limit (0)" in line for line in lines)
+
+
+def test_balance_takes_a_price_request_limit():
+    args = build_parser().parse_args(
+        ["balance", "--lp-yield", "--max-price-requests", "2"]
+    )
+    assert args.max_price_requests == 2
 
 
 def test_lp_yield_survives_a_dead_midgard(monkeypatch, capsys):
@@ -7938,7 +8046,7 @@ def test_balance_lp_yield_prints_a_block_per_position_after_the_sheet(
     monkeypatch.setattr(
         cli,
         "_lp_yield_lines",
-        lambda found, unit, prices: handed.append(found) or ["LP-BLOCK"],
+        lambda found, unit, prices, **kw: handed.append(found) or ["LP-BLOCK"],
     )
     assert cli.cmd_balance(build_parser().parse_args(["balance", "--lp-yield"])) == 0
     out = capsys.readouterr().out

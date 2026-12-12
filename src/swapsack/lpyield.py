@@ -31,15 +31,13 @@ import dataclasses
 import math
 from typing import TYPE_CHECKING, Literal
 
-from swapsack.pricefeed import price_at
 from swapsack.thorchain import THORCHAIN_UNIT, asset_unit
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from datetime import datetime
 
     from swapsack.midgard import DepthInterval, LpAction
-    from swapsack.pricefeed import PriceSeries
     from swapsack.thorchain import LiquidityPosition
 
 # A day on which the value index fell by more than this is a pool-wide loss
@@ -180,7 +178,7 @@ def _flow(
     action: LpAction,
     depths: Sequence[DepthInterval],
     protocol_asset: str,
-    prices: PriceSeries | None,
+    prices: Mapping[datetime, float] | None,
 ) -> LpFlow:
     pool = action.pool
     if action.kind == "add":
@@ -204,7 +202,7 @@ def _flow(
             ) / THORCHAIN_UNIT
     fiat = None
     if prices is not None and value is not None:
-        price = price_at(prices, action.date)
+        price = prices.get(action.date)
         fiat = None if price is None else value * price
     return LpFlow(
         date=action.date,
@@ -267,19 +265,22 @@ def lp_report(
     network: str,
     member: str,
     protocol_ratio_now: float | None,
-    prices: PriceSeries | None = None,
+    prices: Mapping[datetime, float] | None = None,
     price_now: float | None = None,
     truncated: bool = False,
+    unpriced_reason: str | None = None,
 ) -> LpReport:
     """``position``'s report from its own ``actions`` (see
     :func:`member_actions`, oldest first) and the pool's daily ``depths``.
 
     ``protocol_ratio_now`` is the pool's asset per RUNE/CACAO now, in base
     units (:attr:`~swapsack.thorchain.PoolDepth.asset_per_protocol`).
-    ``prices`` is the asset's price series in the report's unit and
-    ``price_now`` its current price; ``None`` for both means no price was
-    asked for (``--no-price-check``), which is not a problem to report.
-    ``truncated`` is the Midgard walk's own flag.
+    ``prices`` is the asset's price in the report's unit at each action's
+    date (:func:`swapsack.pricecache.resolve`), a date missing from it being
+    unpriced for ``unpriced_reason``; ``price_now`` is its current price.
+    ``None`` for both means no price was asked for (``--no-price-check``),
+    which is not a problem to report. ``truncated`` is the Midgard walk's
+    own flag.
     """
     protocol_asset = PROTOCOL_ASSETS[network]
     protocol = protocol_asset.split(".", 1)[1]
@@ -335,9 +336,8 @@ def lp_report(
         unpriced = [f for f in flows if f.value is not None and f.fiat is None]
         if unpriced:
             day = unpriced[0].date.strftime("%Y-%m-%d")
-            problems.append(
-                f"no price for {day} (the keyless feed reaches back 365 days)"
-            )
+            why = unpriced_reason or "the price feed had none"
+            problems.append(f"no price for {day}: {why}")
         if price_now is not None and value_now is not None:
             fiat_now = value_now * price_now
         else:

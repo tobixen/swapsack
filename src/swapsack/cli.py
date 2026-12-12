@@ -680,7 +680,20 @@ def cmd_balance(args: argparse.Namespace) -> int:
     ):
         print(line)
     if getattr(args, "lp_yield", False):
-        for line in _lp_yield_lines(found, unit, prices):
+        from swapsack import pricecache
+
+        conf = _config().get("prices", {})
+        limit = getattr(args, "max_price_requests", None)
+        for line in _lp_yield_lines(
+            found,
+            unit,
+            prices,
+            snapshots=conf.get("snapshots", pricecache.DEFAULT_SNAPSHOTS),
+            cache=pricecache.PriceCache(conf.get("cache", pricecache.DEFAULT_CACHE)),
+            max_requests=limit
+            if limit is not None
+            else int(conf.get("max_requests", pricecache.DEFAULT_MAX_REQUESTS)),
+        ):
             print(line)
     return 0
 
@@ -689,22 +702,29 @@ def _lp_yield_lines(
     found: list,
     unit,  # noqa: ANN001 (pricefeed.Unit | None: None = no price check)
     sheet_prices: dict[str, float],
+    *,
+    snapshots: str | None = None,
+    cache=None,  # noqa: ANN001 (pricecache.PriceCache; None = the default)
+    max_requests: int | None = None,
 ) -> list[str]:
     """One `balance --lp-yield` block per position `balance` found.
 
     Each position's adds and withdraws, and its pool's daily depths, come
     from that network's public Midgard, which learns the position's key
     address: the disclosure the node's LP lookups already make. Then, unless
-    the price check is off (``unit`` is None), one CoinGecko price series per
-    asset, covering the oldest position in it: it learns the coin and the
-    span, never an address. A lookup that fails costs that position's block
-    (or its prices), never the sheet already printed.
+    the price check is off (``unit`` is None), each add's and withdraw's price
+    from the saved ``balance`` sheets (``snapshots``, EUR only) and the
+    fetched-price ``cache`` where they suffice, and from CoinGecko for the
+    rest, at most ``max_requests`` requests in all (:mod:`swapsack.pricecache`):
+    CoinGecko learns the coin and whole days, never an address or a time. A
+    lookup that fails costs that position's block (or its prices), never the
+    sheet already printed.
     """
-    from datetime import timedelta
+    from datetime import UTC, datetime, timedelta
 
-    from swapsack import midgard
+    from swapsack import midgard, pricecache, pricefeed
     from swapsack.lpyield import lp_report, member_actions
-    from swapsack.pricefeed import COINGECKO_IDS, PriceFeed
+    from swapsack.pricefeed import COINGECKO_IDS
     from swapsack.report import render_lp_report, short_pool
 
     lines: list[str] = []
@@ -731,24 +751,54 @@ def _lp_yield_lines(
             continue
         fetched.append((network, position, ratio, member, history, actions, depths))
 
-    series: dict[str, list] = {}
+    # {coin: ({moment: price}, why some are unpriced)}
+    priced: dict[str, tuple[dict, str | None]] = {}
     if unit is not None:
-        starts: dict[str, object] = {}
+        moments: dict[str, set] = {}
         for _, position, _, _, _, actions, _ in fetched:
             coin = COINGECKO_IDS.get(_POOL_ASSET_KEYS.get(position.pool, ""))
-            if coin and actions:
-                first = actions[0].date - timedelta(days=1)
-                starts[coin] = min(starts.get(coin, first), first)
-        for coin, since in starts.items():
-            try:
-                with PriceFeed() as feed:
-                    series[coin] = feed.history(coin, unit.vs, since)
-            except (*HTTP_ERRORS, OSError, KeyError, ValueError, TypeError) as exc:
-                print(f"price history for {coin} failed ({exc})", file=sys.stderr)
-                series[coin] = []
+            if coin:
+                moments.setdefault(coin, set()).update(a.date for a in actions)
+        if moments:
+            store = cache or pricecache.PriceCache()
+            budget = pricecache.Budget(
+                pricecache.DEFAULT_MAX_REQUESTS
+                if max_requests is None
+                else max_requests
+            )
+            sheets: dict[str, list] = {}
+            if unit.vs == "eur":  # the saved sheets carry € values only
+                labels = {
+                    **{k: cid for k, cid in COINGECKO_IDS.items()},
+                    **{
+                        short_pool(ASSET[k]): cid
+                        for k, cid in COINGECKO_IDS.items()
+                        if k in ASSET
+                    },
+                }
+                sheets = pricecache.snapshot_prices(
+                    snapshots or pricecache.DEFAULT_SNAPSHOTS, labels
+                )
+            now = datetime.now(UTC)
+            for coin, wanted in moments.items():
+
+                def fetch(start, end, coin=coin):  # noqa: ANN001, ANN202
+                    with pricefeed.PriceFeed() as feed:
+                        return feed.history(coin, unit.vs, start, until=end)
+
+                known = store.points(coin, unit.vs) + sheets.get(coin, [])
+                prices, new, why = pricecache.resolve(
+                    wanted, known, fetch, now=now, budget=budget
+                )
+                try:
+                    store.add(coin, unit.vs, new)
+                except OSError as exc:  # costs a rerun its requests, no more
+                    print(f"fetched prices could not be saved ({exc})", file=sys.stderr)
+                priced[coin] = (prices, why)
 
     for network, position, ratio, member, history, actions, depths in fetched:
         key = _POOL_ASSET_KEYS.get(position.pool, "")
+        coin_prices = priced.get(COINGECKO_IDS.get(key, ""), ({}, None))
         report = lp_report(
             position,
             actions,
@@ -756,11 +806,10 @@ def _lp_yield_lines(
             network=network,
             member=member,
             protocol_ratio_now=ratio,
-            prices=series.get(COINGECKO_IDS.get(key, ""), [])
-            if unit is not None
-            else None,
+            prices=coin_prices[0] if unit is not None else None,
             price_now=sheet_prices.get(key) if unit is not None else None,
             truncated=history.truncated,
+            unpriced_reason=coin_prices[1],
         )
         lines += ["", *render_lp_report(report, unit)]
     return lines
@@ -5402,6 +5451,13 @@ def build_parser() -> argparse.ArgumentParser:
         "withdraws, fee yield net of price moves, value now, P/L since the "
         "first deposit in --unit, and flagged pool-wide days (losses, "
         "repricings). Asks the network's public Midgard for the history",
+    )
+    s.add_argument(
+        "--max-price-requests",
+        type=int,
+        help="most price requests --lp-yield may make (default 5, or config "
+        "[prices] max_requests); prices already known from saved balance "
+        "sheets or earlier runs cost none",
     )
     _add_price_check_args(s)
     s.set_defaults(func=cmd_balance)
