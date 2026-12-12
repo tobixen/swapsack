@@ -22,7 +22,8 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 
 from swapsack.net import HttpClient
 from swapsack.thorchain import THORCHAIN_UNIT, PoolDepth
@@ -212,6 +213,46 @@ def parse_prices(
     return prices
 
 
+# How far back the keyless ``market_chart/range`` reaches; it refuses a span
+# that starts earlier outright (error 10012), rather than shortening it.
+MAX_HISTORY_DAYS = 365
+
+# A price point older than this before the moment asked about is no price:
+# the series is daily for a span over 90 days, so two days is one missed point.
+MAX_HISTORY_GAP = timedelta(days=2)
+
+PriceSeries = Sequence[tuple[datetime, float]]
+
+
+def parse_price_history(payload: dict) -> list[tuple[datetime, float]]:
+    """``[(when, price)]`` from a ``market_chart/range`` body, oldest first.
+    Malformed points are skipped."""
+    series = []
+    for point in payload.get("prices") or ():
+        try:
+            ms, price = point
+            when = datetime.fromtimestamp(float(ms) / 1000, UTC)
+            series.append((when, float(price)))
+        except (TypeError, ValueError):
+            continue
+    return sorted(series)
+
+
+def price_at(
+    series: PriceSeries, when: datetime, *, max_gap: timedelta = MAX_HISTORY_GAP
+) -> float | None:
+    """The last price in ``series`` at or before ``when``, if it is no more
+    than ``max_gap`` old; ``None`` otherwise, never a later or a stale one."""
+    best: tuple[datetime, float] | None = None
+    for point in series:
+        if point[0] > when:
+            break
+        best = point
+    if best is None or when - best[0] > max_gap:
+        return None
+    return best[1]
+
+
 def market_out(amount_in: float, price_in: float, price_out: float) -> float:
     """Destination units a perfect (fee-less, slip-less) mid-price swap would yield.
 
@@ -271,3 +312,34 @@ class PriceFeed(HttpClient):
         )
         resp.raise_for_status()
         return parse_prices(resp.json())
+
+    def history(
+        self,
+        coin_id: str,
+        vs: str,
+        since: datetime,
+        *,
+        now: datetime | None = None,
+    ) -> list[tuple[datetime, float]]:
+        """``coin_id``'s price in ``vs`` from ``since`` to now, oldest first.
+
+        One request, however long the span: hourly points up to 90 days,
+        daily beyond. A start further back than :data:`MAX_HISTORY_DAYS` is
+        moved up to it, so the older days go unpriced rather than the whole
+        span being refused.
+        """
+        now = now or datetime.now(UTC)
+        earliest = now - timedelta(days=MAX_HISTORY_DAYS) + timedelta(hours=1)
+        start = max(since, earliest)
+        if start >= now:
+            return []
+        resp = self._get(
+            f"{self.base_url}/coins/{coin_id}/market_chart/range",
+            params={
+                "vs_currency": vs,
+                "from": int(start.timestamp()),
+                "to": int(now.timestamp()),
+            },
+        )
+        resp.raise_for_status()
+        return parse_price_history(resp.json())
