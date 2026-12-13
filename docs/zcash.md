@@ -7,7 +7,7 @@ see below; bitcoinlib cannot sign Zcash). Everything network rides
 **lightwalletd** (gRPC, default `zec.rocks`, override `--zec-lwd` /
 `$SWAPSACK_ZEC_LWD`). A single-sided LP add was proven on mainnet on 2026-10-25 (THORChain and Maya),
 with the v4 signer NU7 has since retired; the v5 signer was proven on
-2026-12-01 by a Maya LP withdraw, paid out, and a THORChain LP withdraw followed on 2026-12-13. Every other spend path ships **unproven on mainnet** (no
+2026-12-01 by a Maya LP withdraw, paid out, and a THORChain LP withdraw and a swap from ZEC through Maya followed on 2026-12-13. Every other spend path ships **unproven on mainnet** (no
 Zcash testnet path; an opt-in mainnet self-sweep test exists — see
 `docs/testnet.md`) — test with a tiny amount first. This note records the
 scoping so the risky parts are decided deliberately, not mid-way through a
@@ -24,8 +24,9 @@ legacy-UTXO issues.
   CACAO instead. **A single-sided add was proven on mainnet on 2026-10-25, on
   both networks** (including the `tex1…` vault on THORChain), with the v4
   signer NU7 has since retired. The first v5 transaction, a Maya LP withdraw
-  on 2026-12-01, was paid out, and a THORChain withdraw on 2026-12-13.
-  Swap-from is still unproven.
+  on 2026-12-01, was paid out, and a THORChain withdraw and a swap from
+  ZEC through Maya on 2026-12-13. A swap from ZEC through THORChain has
+  not gone out yet.
 - **THORChain's ZEC vault is a ZIP-320 TEX address** (`tex1…`: bech32m over
   a P2PKH hash, "accept funds from transparent inputs only"). The builder
   decodes it to the 20-byte hash and pays an ordinary P2PKH output, which is

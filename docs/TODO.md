@@ -648,7 +648,8 @@ and released.
     has had its ZIP-320 `tex1…` vault paid as P2PKH: a single-sided
     `add-liquidity --asset ZEC` was proven on mainnet on both THORChain and
     Maya on 2026-10-25, and the withdraw on Maya (2026-12-01) and on
-    THORChain (2026-12-13). Still open for ZEC: send/sweep and swap-from.
+    THORChain (2026-12-13). A swap from ZEC (through Maya)
+    went out on 2026-12-13. Still open for ZEC: send/sweep.
   - **ARB** — LP adds are proven (*Next up* item 1); a plain send/sweep,
     swap-from and the LP withdraw have not gone out.
   - **CACAO-only LP and the CACAO Pool** — `add-liquidity --protocol-only`
