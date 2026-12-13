@@ -113,7 +113,8 @@ usually spends that address empty (its change goes elsewhere), so
 `withdraw-liquidity` often has nothing there to send the trigger from: it then
 sends nothing, names the address and suggests a `swapsack send` to fund it
 first.  If several of your addresses hold a position in the pool, pick one with
-`--address`; each takes its own withdraw.  ADA needs none of this, since its
+`--address`; each takes its own withdraw, and the summary you confirm names
+the positions it leaves untouched.  ADA needs none of this, since its
 liquidity always uses your first address and keeps the change there.
 
 For bigger amounts, *double-sided* (symmetric) liquidity is preferable to

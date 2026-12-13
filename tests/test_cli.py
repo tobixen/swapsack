@@ -7160,6 +7160,7 @@ def _wire_utxo_withdraw(
     memo="-:BTC.BTC:10000",
     amount=None,
     lookup_error=None,
+    lookup_error_for=None,
     inbound_error=None,
     address=None,
     built=False,
@@ -7225,6 +7226,8 @@ def _wire_utxo_withdraw(
             seen["queried"].append((pool, address))
             if lookup_error is not None:
                 raise lookup_error
+            if address in (lookup_error_for or {}):
+                raise lookup_error_for[address]
             if address not in holders:
                 return None
             return _btc_position(address, holders[address])
@@ -7329,7 +7332,68 @@ def test_withdraw_utxo_summary_names_the_position(monkeypatch, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert f"withdraw: 10.00% of the BTC.BTC position held by {HOLDER}" in out
-    assert OTHER not in out
+    # The withdraw line names only the position that goes; the other one is
+    # on a line of its own, so the user knows it stays (and where).
+    (withdraw_line,) = [line for line in out.splitlines() if "withdraw:" in line]
+    assert OTHER not in withdraw_line
+    assert f"untouched: 1 more BTC.BTC position: {OTHER} (25.0% of your units)" in out
+
+
+def test_withdraw_utxo_summary_has_no_untouched_line_for_a_single_position(
+    monkeypatch, capsys
+):
+    rc, _ = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 50_000},
+        memo="-:BTC.BTC:1000",
+        address=HOLDER,
+        built=True,
+    )
+    assert rc == 0
+    assert "untouched:" not in capsys.readouterr().out
+
+
+def test_withdraw_utxo_summary_says_when_other_addresses_could_not_be_checked(
+    monkeypatch, capsys
+):
+    """Looking up the other addresses is only for the summary: a failure there
+    must not block the withdraw the user asked for, but must not pass for
+    "no other positions" either."""
+    import niquests
+
+    rc, _ = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 50_000},
+        holder={OTHER: 1_000, HOLDER: 3_000},
+        memo="-:BTC.BTC:1000",
+        address=HOLDER,
+        built=True,
+        lookup_error_for={OTHER: niquests.exceptions.ConnectionError("down")},
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "untouched: could not check your other BTC addresses" in out
+
+
+def test_withdraw_utxo_summary_lists_found_positions_when_one_lookup_fails(
+    monkeypatch, capsys
+):
+    """One other address failing must not hide a position another reported."""
+    import niquests
+
+    rc, _ = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 50_000, "bc1qthird": 10_000},
+        holder={OTHER: 1_000, HOLDER: 3_000},
+        memo="-:BTC.BTC:1000",
+        address=HOLDER,
+        built=True,
+        lookup_error_for={"bc1qthird": niquests.exceptions.ConnectionError("down")},
+    )
+    assert rc == 0
+    (line,) = [x for x in capsys.readouterr().out.splitlines() if "untouched:" in x]
+    assert f"1 more BTC.BTC position: {OTHER} (25.0% of your units)" in line
+    assert "could not check" in line
 
 
 def test_add_liquidity_utxo_summary_claims_no_withdraw(monkeypatch, capsys):
@@ -7354,7 +7418,8 @@ def test_withdraw_utxo_address_picks_between_two_positions(monkeypatch):
     assert rc == 1  # fake_prepare's stop
     (kwargs,) = seen["prepared"]
     assert {u.address for u in kwargs["scanned_utxos"]} == {HOLDER}
-    assert seen["queried"] == [("BTC.BTC", HOLDER)]
+    # Every used address is asked, so the summary can say what stays.
+    assert sorted(seen["queried"]) == [("BTC.BTC", HOLDER), ("BTC.BTC", OTHER)]
 
 
 def test_withdraw_utxo_address_that_is_empty_is_not_swapped_for_another(
@@ -7390,6 +7455,32 @@ def test_withdraw_utxo_refuses_an_address_without_a_position(monkeypatch, capsys
     assert rc == 1
     assert seen["prepared"] == []
     assert f"no BTC.BTC position on maya under {OTHER}" in capsys.readouterr().err
+
+
+def test_withdraw_utxo_empty_address_names_the_positions_elsewhere(monkeypatch, capsys):
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch, balances={OTHER: 2_000_000, HOLDER: 50_000}, address=OTHER
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert f"no BTC.BTC position on maya under {OTHER}" in err
+    assert f"1 more BTC.BTC position: {HOLDER}" in err
+
+
+def test_withdraw_utxo_refuses_when_the_lookup_of_address_itself_fails(
+    monkeypatch, capsys
+):
+    import niquests
+
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 50_000},
+        address=HOLDER,
+        lookup_error_for={HOLDER: niquests.exceptions.ConnectionError("down")},
+    )
+    assert rc == 1
+    assert seen["prepared"] == []
+    assert "LP lookup failed" in capsys.readouterr().err
 
 
 def test_withdraw_utxo_refuses_when_the_lp_lookup_fails(monkeypatch, capsys):

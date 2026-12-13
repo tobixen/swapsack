@@ -3313,7 +3313,7 @@ def _liquidity_utxo(
         fee_rate = adapter.fetch_fee_rate(_fee_blocks(args))
         if memo.startswith("-"):
             try:
-                utxos = _withdraw_trigger_utxos(
+                utxos, untouched = _withdraw_trigger_utxos(
                     args, adapter, thor, memo, records, utxos, fee_rate
                 )
             except SwapAborted as exc:
@@ -3369,6 +3369,8 @@ def _liquidity_utxo(
                 f"withdraw: {args.bps / 100:.2f}% of the {memo.split(':')[1]} "
                 f"position held by {utxos[0].address}"
             )
+            if untouched:
+                print(f"untouched: {untouched}")
         print(
             f"send:    {prepared.plan.amount} base units (1e-8 {adapter.chain}) "
             f"to {vault}"
@@ -3393,7 +3395,7 @@ def _withdraw_trigger_utxos(
     records: list,
     utxos: list[Utxo],
     fee_rate: float,
-) -> list[Utxo]:
+) -> tuple[list[Utxo], str | None]:
     """The UTXOs a single-sided withdraw trigger may spend: the holder's only.
 
     The network matches a withdraw to the address that *sent* the trigger, so
@@ -3401,6 +3403,10 @@ def _withdraw_trigger_utxos(
     (and, at dust size, is simply lost). The position's address is found the
     way `balance` finds it, by asking the backend about every used address —
     or only about ``--address``, when the user named one.
+    With ``--address``, the other used addresses are still asked, so the
+    summary can say which positions this withdraw leaves untouched: that is
+    the second element, ``None`` when there are none. A failed lookup there
+    does not block the withdraw, but the note says so.
     Raises :class:`SwapAborted` when no used address holds a position, when
     several do and none was named, or when the one that does has nothing left
     to spend — then the user must fund it.
@@ -3408,29 +3414,51 @@ def _withdraw_trigger_utxos(
     pool = memo.split(":")[1]
     candidates = [address for _, address, _ in records]
     wanted = args.address
-    if wanted is not None:
-        if wanted not in candidates:
-            raise SwapAborted(
-                f"{wanted} is not one of your {len(records)} used "
-                f"{adapter.chain} addresses"
-            )
-        candidates = [wanted]
+    if wanted is not None and wanted not in candidates:
+        raise SwapAborted(
+            f"{wanted} is not one of your {len(records)} used {adapter.chain} addresses"
+        )
     holders = {}  # address -> pool units
+    unchecked = False  # an address other than --address failed to answer
     for address in candidates:
         try:
             position = thor.liquidity_provider(pool, address)
         except HTTP_ERRORS as exc:
+            if wanted is not None and address != wanted:
+                unchecked = True
+                continue
             raise SwapAborted(
                 f"{args.backend} LP lookup failed ({exc}); cannot tell which "
                 f"address must send the withdraw trigger"
             ) from exc
         if position is not None:
             holders[address] = position.units
+    untouched = None
+    if wanted is not None:
+        others = {a: u for a, u in holders.items() if a != wanted}
+        notes = []
+        if others:
+            # Shares of the units, as they need no price to be exact.
+            total = sum(holders.values()) or 1  # a pending add has no units yet
+            listed = ", ".join(
+                f"{a} ({u / total:.1%} of your units)" for a, u in others.items()
+            )
+            more = f"{len(others)} more {pool} position"
+            notes.append(f"{more}{'s' if len(others) > 1 else ''}: {listed}")
+        if unchecked:
+            other = "some of your other" if others else "your other"
+            notes.append(
+                f"could not check {other} {adapter.chain} addresses for "
+                f"{pool} positions; `swapsack balance` lists them"
+            )
+        untouched = "; ".join(notes) or None
+        holders = {a: u for a, u in holders.items() if a == wanted}
     if not holders:
         where = wanted or f"any of your {len(records)} used {adapter.chain} addresses"
+        elsewhere = f" ({untouched})" if untouched else ""
         raise SwapAborted(
             f"no {pool} position on {args.backend} under {where}; a trigger would "
-            f"withdraw nothing (see `swapsack balance`)"
+            f"withdraw nothing{elsewhere} (see `swapsack balance`)"
         )
     if len(holders) > 1:
         # One trigger withdraws one address's position; which one is the
@@ -3455,7 +3483,7 @@ def _withdraw_trigger_utxos(
         raise SwapAborted(
             f"{held}{_funding_hint(adapter, thor, memo, holder, fee_rate)}"
         )
-    return mine
+    return mine, untouched
 
 
 def _funding_hint(
