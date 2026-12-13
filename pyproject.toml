@@ -23,6 +23,9 @@ classifiers = [
 # without its chain libraries, and `make install` should yield a working binary.
 dependencies = [
   "niquests>=3.5.5",  # happy_eyeballs
+  # Pulled in by niquests. Earlier versions can crash with an AttributeError when
+  # a happy-eyeballs connect times out: https://github.com/jawah/urllib3.future/issues/455
+  "urllib3-future>=2.25.910",
   "cryptography>=43",
   "bitcoinlib>=0.7",
   "eth-account>=0.13",
