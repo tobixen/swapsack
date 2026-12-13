@@ -1262,7 +1262,7 @@ def _select_backend(  # noqa: ANN202 (Backend, lazy import)
     of them wins on price that is worth *saying* — a cheaper route exists, just
     not through this command yet.
     """
-    from swapsack.backends import best_quote, gather_quotes
+    from swapsack.backends import best_quote, gather_quotes, name_missing_pools
 
     backends = _backends_for(args)
     if len(backends) == 1:
@@ -1304,6 +1304,7 @@ def _select_backend(  # noqa: ANN202 (Backend, lazy import)
         if _can_execute(pair[0], executors, from_asset=from_asset, to_asset=to_asset)
     ]
     if not executable:
+        name_missing_pools(backends, refusals, from_asset, to_asset)
         for unused in backends:
             unused.client.close()
         raise SwapAborted(
@@ -1543,7 +1544,7 @@ def cmd_quote(args: argparse.Namespace) -> int:
     if args.amount == "max":
         print("quote needs a numeric amount ('max' is only for swap)", file=sys.stderr)
         return 2
-    from swapsack.backends import best_quote, gather_quotes
+    from swapsack.backends import best_quote, gather_quotes, name_missing_pools
 
     # The quote API speaks the *source asset's* native unit (CACAO is 1e10).
     amount = _base_units(args.amount, asset_unit(ASSET[args.from_]))
@@ -1584,6 +1585,7 @@ def cmd_quote(args: argparse.Namespace) -> int:
             **_streaming_kwargs(args),
         )
         if not results:
+            name_missing_pools(backends, refusals, ASSET[args.from_], ASSET[args.to_])
             print(
                 _no_backend_message([], refusals, DEFAULT_TOLERANCE_BPS),
                 file=sys.stderr,
@@ -2446,12 +2448,6 @@ def _swap_from_evm(args: argparse.Namespace, adapter_factory) -> int:  # noqa: A
     from_asset = ASSET[args.from_]
     is_token = "-" in from_asset
     sweep = args.amount == "max"
-    if is_token:
-        _warn(
-            "token source — 2 transactions (approve + deposit/order):",
-            "if the deposit/order fails after the approve, an exact-amount "
-            "allowance to the router/relayer remains",
-        )
     with adapter_factory(args, passphrase) as adapter:
         from_address = adapter.derive_address(mnemonic)
         nonce = adapter.get_nonce(from_address)
@@ -2499,6 +2495,12 @@ def _swap_from_evm(args: argparse.Namespace, adapter_factory) -> int:  # noqa: A
         except SwapAborted as exc:
             print(f"ABORTED: {exc}", file=sys.stderr)
             return 1
+        if is_token:
+            _warn(
+                "token source — 2 transactions (approve + deposit/order):",
+                "if the deposit/order fails after the approve, an exact-amount "
+                "allowance to the router/relayer remains",
+            )
         if backend.executor == "vault-swap":
             return _swap_via_chainflip_evm(
                 args,

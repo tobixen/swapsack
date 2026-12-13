@@ -141,6 +141,48 @@ class Backend:
             return quote
         return None
 
+    def missing_pools(self, from_asset: str, to_asset: str) -> list[str]:
+        """The assets of this pair the network has no pool for.
+
+        Empty when the node cannot say. The network's own coin (RUNE/CACAO) is
+        the other side of every pool and has none of its own.
+        """
+        try:
+            pools = {pool.asset.upper() for pool in self.client.pools()}
+        except (ThorchainError, *HTTP_ERRORS):
+            return []
+        if not pools:
+            return []
+        return [
+            asset
+            for asset in (from_asset, to_asset)
+            if asset.upper() not in pools
+            and NATIVE_HOME_BACKEND.get(asset.split(".", 1)[0]) != self.name
+        ]
+
+
+def name_missing_pools(
+    backends: list[SwapBackend],
+    refusals: dict[str, str],
+    from_asset: str,
+    to_asset: str,
+) -> None:
+    """Replace a refusal in ``refusals`` that really means "no such pool".
+
+    The node's wording cannot be matched on: depending on what it checks first,
+    an asset it has no pool for comes back as a bad destination address, a
+    THORName that doesn't exist or an empty from address. So ask for the pool
+    list. That costs a request per network; call it only when the swap failed.
+    """
+    for backend in backends:
+        if backend.name not in refusals or not isinstance(backend, Backend):
+            continue
+        missing = backend.missing_pools(from_asset, to_asset)
+        if missing:
+            # Without the token's contract address, which only adds noise here.
+            names = " or ".join(asset.split("-", 1)[0] for asset in missing)
+            refusals[backend.name] = f"has no {names} pool, so it cannot swap this pair"
+
 
 def _note(reasons: list[str] | None, reason: str) -> None:
     if reasons is not None:

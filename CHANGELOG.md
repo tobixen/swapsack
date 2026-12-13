@@ -230,7 +230,11 @@ automatically from git tags (PEP 440 / SemVer).
   `--backend auto` (the default), `swap` and `quote` dropped each backend's
   answer, so a swap Maya refused only for exceeding the slippage tolerance
   looked impossible. The abort now lists every backend's reason, with the
-  same advice (`--stream-interval`, `--tolerance-bps`) a single backend gives.
+  same advice (`--stream-interval`, `--tolerance-bps`) a single backend
+  gives. Where THORChain or Maya has no pool for one of the assets, the
+  abort says so instead of showing the node's own error, which could be
+  about a bad destination address. With an explicit `--backend thorchain`
+  or `--backend maya`, the node's error is still shown as it is.
 
 - **`status` says when a RUNE or CACAO transaction failed.** A failed
   withdraw trigger was reported as "not observed … not a swap inbound at

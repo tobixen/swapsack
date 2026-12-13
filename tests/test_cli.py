@@ -383,11 +383,9 @@ def test_swap_from_eth_parses():
     assert args.to_ == "BTC"
 
 
-def test_swap_from_eth_token_sweep_uses_full_token_balance(monkeypatch):
-    """`--amount max` for an ERC-20 source sweeps the whole balanceOf (gas is
-    paid in ETH, so the token amount is exact) — it must no longer be rejected."""
+def _stub_usdt_eth_source(monkeypatch):
+    """Wire a fake ETH adapter holding 2.5 USDT into the `swap` path."""
     import swapsack.cli as cli
-    from swapsack.swap import SwapAborted
 
     class FakeAdapter:
         def __enter__(self):
@@ -418,6 +416,15 @@ def test_swap_from_eth_token_sweep_uses_full_token_balance(monkeypatch):
     )
     monkeypatch.setattr(cli, "_eth_adapter", lambda args, passphrase="": FakeAdapter())
 
+
+def test_swap_from_eth_token_sweep_uses_full_token_balance(monkeypatch, capsys):
+    """`--amount max` for an ERC-20 source sweeps the whole balanceOf (gas is
+    paid in ETH, so the token amount is exact) — it must no longer be rejected."""
+    import swapsack.cli as cli
+    from swapsack.swap import SwapAborted
+
+    _stub_usdt_eth_source(monkeypatch)
+
     captured = {}
 
     def fake_select_backend(
@@ -434,6 +441,30 @@ def test_swap_from_eth_token_sweep_uses_full_token_balance(monkeypatch):
     rc = cli._swap_from_evm(args, cli._eth_adapter)
     assert rc == 1  # aborted via our stub, not the old "not supported" rejection
     assert captured["amount"] == 250_000_000  # 2.5 USDT in THORChain 1e8 units
+    # Nothing will be sent, so the approve + deposit warning would only be noise.
+    assert "2 transactions" not in capsys.readouterr().err
+
+
+def test_swap_from_eth_token_warns_once_a_backend_is_chosen(monkeypatch, capsys):
+    """The approve + deposit warning moved after backend selection: it must
+    still show when a backend was found and the swap goes ahead."""
+    import types
+
+    import swapsack.cli as cli
+
+    _stub_usdt_eth_source(monkeypatch)
+    monkeypatch.setattr(
+        cli,
+        "_select_backend",
+        lambda args, **kw: types.SimpleNamespace(executor="vault-swap"),
+    )
+    monkeypatch.setattr(cli, "_swap_via_chainflip_evm", lambda *a, **kw: 0)
+
+    args = build_parser().parse_args(
+        ["swap", "--from", "USDT-ETH", "--to", "BTC", "--amount", "max"]
+    )
+    assert cli._swap_from_evm(args, cli._eth_adapter) == 0
+    assert "2 transactions" in capsys.readouterr().err
 
 
 def test_swap_tolerance_bps_defaults_to_backend_default():
@@ -858,6 +889,32 @@ def test_auto_does_not_say_a_backend_rejected_what_it_never_quoted(monkeypatch):
     text = str(exc.value)
     assert "cow: does not do streaming swaps" in text
     assert "rejected" not in text
+
+
+def test_auto_names_the_missing_pool(monkeypatch):
+    from swapsack.backends import Backend
+    from swapsack.thorchain import PoolDepth, ThorchainError
+
+    class Client:
+        closed = False
+
+        def quote_swap(self, *a, **kw):
+            raise ThorchainError("bad destination address: THORName doesn't exist")
+
+        def pools(self):
+            assert not self.closed
+            return [PoolDepth("BTC.BTC", 1, 1)]
+
+        def close(self):
+            self.closed = True
+
+    backends = [Backend("thorchain", Client()), _RefusingBackend("cow", "no route")]
+    with pytest.raises(cli.SwapAborted) as exc:
+        _select(monkeypatch, backends, to_asset="DASH.DASH")
+    text = str(exc.value)
+    assert "thorchain: has no DASH.DASH pool" in text
+    assert "THORName" not in text
+    assert "cow: no route" in text
 
 
 def test_explicit_price_only_backend_is_refused_with_a_usable_message(monkeypatch):

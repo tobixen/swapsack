@@ -1,7 +1,12 @@
 """Tests for swap-backend gathering and lowest-price selection."""
 
-from swapsack.backends import Backend, best_quote, gather_quotes
-from swapsack.thorchain import Quote, SwapFees, ThorchainError
+from swapsack.backends import (
+    Backend,
+    best_quote,
+    gather_quotes,
+    name_missing_pools,
+)
+from swapsack.thorchain import PoolDepth, Quote, SwapFees, ThorchainError
 
 
 def make_quote(out, *, min_in=1000, memo="=:e:0xdest"):
@@ -71,6 +76,63 @@ def test_gather_records_why_each_backend_refused():
     assert refusals["err"] == "pool does not exist"
     assert "999999" in refusals["toolow"] and "minimum" in refusals["toolow"]
     assert "memo" in refusals["nomemo"]
+
+
+class PoolsClient:
+    def __init__(self, *assets, exc=None):
+        self._assets = assets
+        self._exc = exc
+
+    def pools(self):
+        if self._exc:
+            raise self._exc
+        return [PoolDepth(asset, 1, 1, "Available") for asset in self._assets]
+
+
+USDT_BSC = "BSC.USDT-0X55D398326F99059FF775485246999027B3197955"
+
+
+def test_missing_pools_are_named_instead_of_the_nodes_wording():
+    # USDT-BSC -> DASH on 2026-12-13: without a DASH pool THORChain reads the
+    # DASH address as a THORName, and Maya (no BSC) complained about an empty
+    # from address. Neither says that the pair is not available there.
+    refusals = {
+        "thorchain": "bad destination address: THORName doesn't exist: XdashAddr",
+        "maya": "failed validate: from address cannot be empty",
+    }
+    backends = [
+        Backend("thorchain", PoolsClient("BTC.BTC", USDT_BSC)),
+        Backend("maya", PoolsClient("BTC.BTC", "DASH.DASH")),
+    ]
+    name_missing_pools(backends, refusals, USDT_BSC, "DASH.DASH")
+    assert refusals == {
+        "thorchain": "has no DASH.DASH pool, so it cannot swap this pair",
+        "maya": "has no BSC.USDT pool, so it cannot swap this pair",
+    }
+
+
+def test_the_nodes_wording_stays_when_the_pools_are_there_or_unknown():
+    refusals = {"halted": "trading is halted", "down": "timeout", "empty": "odd"}
+    before = dict(refusals)
+    backends = [
+        Backend("halted", PoolsClient("BTC.BTC", "DASH.DASH")),
+        Backend("down", PoolsClient(exc=ThorchainError("down"))),
+        Backend("empty", PoolsClient()),
+    ]
+    name_missing_pools(backends, refusals, "BTC.BTC", "DASH.DASH")
+    assert refusals == before
+
+
+def test_a_networks_own_coin_needs_no_pool_there():
+    # RUNE is the other side of every THORChain pool; on Maya it has its own.
+    refusals = {"thorchain": "trading is halted", "maya": "odd"}
+    backends = [
+        Backend("thorchain", PoolsClient("BTC.BTC")),
+        Backend("maya", PoolsClient("BTC.BTC")),
+    ]
+    name_missing_pools(backends, refusals, "THOR.RUNE", "BTC.BTC")
+    assert refusals["thorchain"] == "trading is halted"
+    assert "THOR.RUNE" in refusals["maya"]
 
 
 def test_gather_quotes_threads_tolerance_bps():
