@@ -364,6 +364,22 @@ labels, not lookups.
     ~85k, on par with `BSC.USDT`; `BASE.ETH` ~11 ETH, still too thin to
     swap ETH against at size. Both `Available`, with no halt mimir set.
     (2026-09-02: ~2.6 ETH, ~31k USDC.)
+- **Two-leg routes when no backend can swap the pair directly, or only at
+  a high cost.** On 2026-12-13 THORChain had BTC trading halted and Maya had
+  THOR halted, so RUNE could not reach BTC directly. Going through ZEC
+  worked: RUNE to ZEC on THORChain, then ZEC to BTC on Maya, quoted at
+  about 0.4% in all. Step 1: when `quote` (or the "no swap backend can
+  serve this pair" error) finds no direct route, try the assets both
+  protocols pool, read from their live pool lists (today ZEC, BTC and
+  ETH), and list each route with its combined cost. This only reads,
+  so it cannot lose money. Step 2, maybe: `swap --via ASSET` runs the
+  first leg to your own address and prints the exact second-leg command,
+  so you start the second leg yourself. Fully automatic execution is not
+  planned: the legs are separate swaps, so a halt between them leaves you
+  holding the middle asset. The second leg has to wait for the first
+  payout, which means a long-lived unlocked keystore and resume logic.
+  Every gate (price check, address, max fee) would have to span both legs.
+  Each leg also pays its own flat fees and is a taxable sale of its own.
 - **BasicSwap backend** (trustless P2P / privacy / XMR): orchestrate its daemon
   via API; needs full nodes (heavy) and a different custody seam. Future.
 - **Monero (XMR) hold/balance/send**: plan and effort estimate (~19–27 h)
