@@ -1,5 +1,8 @@
 """Tests for TRON address derivation and base58check encoding."""
 
+import copy
+import hashlib
+import json
 import os
 import time
 
@@ -712,3 +715,92 @@ def test_wallet_history_nets_tron_transfers():
     assert by_id["ee" * 32].counterparties == (VAULT,)
     assert by_id["dd" * 32].net == 7_000_000
     assert not by_id["dd" * 32].outgoing
+
+
+class _StubTronClient:
+    """Answers the two node calls tronpy's ``Transaction.update()`` makes."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def get_latest_solid_block_id(self):
+        self.calls += 1
+        return "00" * 6 + "abcd" + "11" * 8 + "22" * 8
+
+    def get_sign_weight(self, tx):
+        # A node hashes the protobuf form; any hash of the raw data does here.
+        raw = json.dumps(tx._raw_data, sort_keys=True).encode()
+        txid = hashlib.sha256(raw).hexdigest()
+        return {"transaction": {"transaction": {"txID": txid}}}
+
+
+def _real_tron_tx(*, expires_in_ms: int):
+    from tronpy.keys import PrivateKey, to_hex_address
+    from tronpy.tron import Transaction, current_timestamp
+
+    from swapsack.chains.tron import BuiltTronTx
+
+    priv = PrivateKey(bytes([7]) * 32)
+    vault = "TWhCKmPTJL8k9ugzoQStN68KcAWUSzWWas"
+    now = current_timestamp()
+    raw = {
+        "contract": [
+            {
+                "type": "TransferContract",
+                "parameter": {
+                    "type_url": "type.googleapis.com/protocol.TransferContract",
+                    "value": {
+                        "owner_address": to_hex_address(
+                            priv.public_key.to_base58check_address()
+                        ),
+                        "to_address": to_hex_address(vault),
+                        "amount": 100_001,
+                    },
+                },
+            }
+        ],
+        "data": b"-:TRON.TRX:10000".hex(),
+        "ref_block_bytes": "0001",
+        "ref_block_hash": "33" * 8,
+        "timestamp": now - 120_000,
+        "expiration": now + expires_in_ms,
+    }
+    client = _StubTronClient()
+    tx = Transaction(raw, client=client, txid="44" * 32, permission=None)
+    built = BuiltTronTx(
+        tx=tx,
+        priv=priv,
+        contract_type="TransferContract",
+        to_address=vault,
+        amount_sun=100_001,
+        memo="-:TRON.TRX:10000",
+    )
+    return built, client
+
+
+@pytest.mark.parametrize("expires_in_ms", [-60_000, 5_000])
+def test_tron_sign_refreshes_an_expired_or_expiring_transaction(expires_in_ms):
+    # tronpy builds with a 60 s expiry; a slow walk between build and sign
+    # (network lookups, the confirmation prompt) made `sign` raise "expired".
+    from tronpy.tron import current_timestamp
+
+    built, client = _real_tron_tx(expires_in_ms=expires_in_ms)
+    contract = copy.deepcopy(built.tx._raw_data["contract"])
+    data = built.tx._raw_data["data"]
+
+    [signed] = TronAdapter().sign(built)
+
+    assert client.calls == 1
+    assert signed._raw_data["contract"] == contract
+    assert signed._raw_data["data"] == data
+    assert signed._raw_data["expiration"] > current_timestamp() + 30_000
+    assert signed.txid != "44" * 32
+    assert len(signed._signature) == 1
+
+
+def test_tron_sign_leaves_a_fresh_transaction_alone():
+    built, client = _real_tron_tx(expires_in_ms=50_000)
+    [signed] = TronAdapter().sign(built)
+    assert client.calls == 0
+    assert signed.txid == "44" * 32
+    assert len(signed._signature) == 1

@@ -181,6 +181,11 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Fixed
 
+- **A TRON spend (TRX or USDT-TRON) no longer fails with `ValueError:
+  expired`.** A TRON transaction expires 60 seconds after it is built, and
+  the steps before signing (lookups, the confirmation prompt) could take
+  longer. It now gets a fresh expiry when it is signed.
+
 - **Uppercase bech32 and cashaddr addresses, and BCH CashTokens addresses,
   are accepted.** `send` and `--dest` refused `BC1Q…` and
   `BITCOINCASH:Q…`, the spellings BIP-21 and cashaddr QR codes carry, and

@@ -39,6 +39,8 @@ from swapsack.verify import (
 )
 
 DEFAULT_TRON_DERIVATION = "m/44'/195'/0'/0/0"
+# A tx with less time than this left before expiry is refreshed on sign.
+_SIGN_MIN_TTL_MS = 20_000
 # Keyless public node serving the standard java-tron HTTP API. TronGrid
 # (api.trongrid.io) works too but rate-limits without an API key.
 DEFAULT_TRON_API = "https://tron-rpc.publicnode.com"
@@ -624,6 +626,16 @@ class TronAdapter(HttpClient):
         )
 
     def sign(self, built: BuiltTronTx) -> list:  # noqa: ANN201 (list of tronpy tx)
+        # tronpy gives a built tx a 60 s expiry, and the walk from build to
+        # sign (lookups, the confirmation prompt) can take longer.  update()
+        # takes a fresh ref block and expiry; the contract and memo, and so
+        # what the verify gate checked, are untouched.  Refresh with some
+        # time to spare, so the broadcast does not land just after expiry.
+        from tronpy.tron import current_timestamp
+
+        ttl_ms = built.tx._raw_data["expiration"] - current_timestamp()
+        if ttl_ms < _SIGN_MIN_TTL_MS:
+            built.tx.update()
         return [built.tx.sign(built.priv)]
 
     def broadcast(self, raws: list) -> str:  # noqa: ANN001 (list of tronpy tx)
