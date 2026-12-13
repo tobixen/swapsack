@@ -36,6 +36,11 @@ automatically from git tags (PEP 440 / SemVer).
   with real funds; sending, swapping from ADA and withdrawing have not yet, so
   start small.
 
+- **`withdraw-liquidity --address`** picks which position to withdraw when
+  several of your BTC, DASH or ZEC addresses hold one in the same pool. It
+  also reaches a position held by such an address when you have a RUNE- or
+  CACAO-side one in that pool too.
+
 - **CACAO liquidity without another asset.** `add-liquidity --protocol-only`
   adds CACAO (or RUNE) alone to one pool; `--amount` is then CACAO (or RUNE),
   and the position withdraws entirely in that token through the usual

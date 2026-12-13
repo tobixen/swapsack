@@ -112,8 +112,9 @@ the add, and only a withdraw sent *from that address* reaches it.  The add
 usually spends that address empty (its change goes elsewhere), so
 `withdraw-liquidity` often has nothing there to send the trigger from: it then
 sends nothing, names the address and suggests a `swapsack send` to fund it
-first.  ADA needs none of this, since its liquidity always uses your first
-address and keeps the change there.
+first.  If several of your addresses hold a position in the pool, pick one with
+`--address`; each takes its own withdraw.  ADA needs none of this, since its
+liquidity always uses your first address and keeps the change there.
 
 For bigger amounts, *double-sided* (symmetric) liquidity is preferable to
 single-sided: it enters at the current pool ratio and so takes **no entry
@@ -198,7 +199,8 @@ swapsack cacao-pool-withdraw --bps 10000
   CACAO joins it (the CLI says so).  `withdraw-liquidity`
   finds it and triggers from the `maya1…` side, as for a symmetric position.
   If you also hold a single-sided position of the asset in the same pool,
-  `withdraw-liquidity` will only reach the CACAO-side one.
+  `withdraw-liquidity` takes the CACAO-side one, unless you name the asset
+  address with `--address` (BTC, DASH, ZEC and ADA only).
 * The **CACAO Pool** has no pool of its own: the protocol spreads it across
   every pool, so you carry impermanent loss against all of them in proportions
   you do not choose.  A withdraw is refused for

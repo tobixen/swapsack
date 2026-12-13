@@ -3065,6 +3065,8 @@ def cmd_withdraw_liquidity(args: argparse.Namespace) -> int:
     factory = _lp_asset_factory(pool.split(".", 1)[0])
     if factory is not None and _lp_backend_refused(args, factory(args)):
         return 2
+    if args.address is not None and not _withdraw_address_ok(args, pool):
+        return 2
     # Also before the keystore: a paused or halted network fails the trigger
     # on-chain whichever side it is sent from, and the fee is spent.
     try:
@@ -3077,6 +3079,10 @@ def cmd_withdraw_liquidity(args: argparse.Namespace) -> int:
     # address to find out which kind of position this is, and the withdraw
     # itself needs the seed again — but the user gets one passphrase prompt.
     credentials = _load_mnemonic(args)
+    if args.address is not None:
+        # It names an asset-chain position. Any RUNE/CACAO-side one in the
+        # same pool is a different position, so do not route to it.
+        return _liquidity(args, memo=memo, amount=None, credentials=credentials)
     try:
         position = _protocol_side_position(args, pool, credentials)
     except SwapAborted as exc:
@@ -3085,6 +3091,23 @@ def cmd_withdraw_liquidity(args: argparse.Namespace) -> int:
     if position is not None:
         return _withdraw_from_protocol_side(args, memo, credentials, position)
     return _liquidity(args, memo=memo, amount=None, credentials=credentials)
+
+
+def _withdraw_address_ok(args: argparse.Namespace, pool: str) -> bool:
+    """Check ``--address`` and store its canonical form; print why if unusable."""
+    chain = pool.split(".", 1)[0]
+    if chain not in _UTXO_ADAPTERS:
+        print(
+            f"--address only applies to {', '.join(_UTXO_ADAPTERS)}, not {args.asset}",
+            file=sys.stderr,
+        )
+        return False
+    problem = validate_destination_address(chain, args.address)
+    if problem:
+        print(f"--address: {problem}", file=sys.stderr)
+        return False
+    args.address = canonical_address(chain, args.address)
+    return True
 
 
 def _protocol_side_position(  # noqa: ANN202 (thorchain.LiquidityPosition | None)
@@ -3337,6 +3360,13 @@ def _liquidity_utxo(
             print(f"ABORTED: {exc}", file=sys.stderr)
             return 1
         vault = adapter.display_address(prepared.plan.inbound_address)
+        if memo.startswith("-"):
+            # The memo is the same for every position in the pool; the sender
+            # decides which one goes, so the user must see it before confirming.
+            print(
+                f"withdraw: {args.bps / 100:.2f}% of the {memo.split(':')[1]} "
+                f"position held by {utxos[0].address}"
+            )
         print(
             f"send:    {prepared.plan.amount} base units (1e-8 {adapter.chain}) "
             f"to {vault}"
@@ -3367,13 +3397,24 @@ def _withdraw_trigger_utxos(
     The network matches a withdraw to the address that *sent* the trigger, so
     an input from any other address makes it a deposit that withdraws nothing
     (and, at dust size, is simply lost). The position's address is found the
-    way `balance` finds it, by asking the backend about every used address.
-    Raises :class:`SwapAborted` when no used address holds a position, or when
-    the one that does has nothing left to spend — then the user must fund it.
+    way `balance` finds it, by asking the backend about every used address —
+    or only about ``--address``, when the user named one.
+    Raises :class:`SwapAborted` when no used address holds a position, when
+    several do and none was named, or when the one that does has nothing left
+    to spend — then the user must fund it.
     """
     pool = memo.split(":")[1]
-    holders = []
-    for _, address, _ in records:
+    candidates = [address for _, address, _ in records]
+    wanted = args.address
+    if wanted is not None:
+        if wanted not in candidates:
+            raise SwapAborted(
+                f"{wanted} is not one of your {len(records)} used "
+                f"{adapter.chain} addresses"
+            )
+        candidates = [wanted]
+    holders = {}  # address -> pool units
+    for address in candidates:
         try:
             position = thor.liquidity_provider(pool, address)
         except HTTP_ERRORS as exc:
@@ -3382,20 +3423,24 @@ def _withdraw_trigger_utxos(
                 f"address must send the withdraw trigger"
             ) from exc
         if position is not None:
-            holders.append(address)
+            holders[address] = position.units
     if not holders:
+        where = wanted or f"any of your {len(records)} used {adapter.chain} addresses"
         raise SwapAborted(
-            f"no {pool} position on {args.backend} under any of your "
-            f"{len(records)} used {adapter.chain} addresses; a trigger would "
+            f"no {pool} position on {args.backend} under {where}; a trigger would "
             f"withdraw nothing (see `swapsack balance`)"
         )
     if len(holders) > 1:
         # One trigger withdraws one address's position; which one is the
-        # user's call, and there is no flag to name it yet.
+        # user's call. Shares of the units, as they need no price to be exact.
+        total = sum(holders.values()) or 1  # a pending add has no units yet
+        sizes = ", ".join(
+            f"{address}: {units / total:.1%}" for address, units in holders.items()
+        )
         raise SwapAborted(
             f"{len(holders)} of your {adapter.chain} addresses hold a {pool} "
-            f"position ({', '.join(holders)}); withdrawing more than one is "
-            f"not supported"
+            f"position; pick the one to withdraw with --address (with each "
+            f"one's share of your total: {sizes})"
         )
     (holder,) = holders
     mine = [u for u in utxos if u.address == holder]
@@ -5331,6 +5376,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--asset", required=True, choices=list(ASSET))
     s.add_argument(
         "--bps", type=_bps, default=10000, help="basis points to withdraw (1..10000)"
+    )
+    s.add_argument(
+        "--address",
+        help="withdraw the single-sided position held by this address of yours "
+        "(BTC/DASH/ZEC/ADA; needed when several hold one)",
     )
     _add_liquidity_backend_arg(s)
     _add_broadcast_args(s)

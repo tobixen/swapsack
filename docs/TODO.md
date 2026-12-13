@@ -598,8 +598,7 @@ and released.
   to the change address, so the position sits on the add's first input
   address, usually emptied by the add. `withdraw-liquidity` then has to be
   told to fund that address first. Fix: pin a UTXO add to one address, as the
-  ADA adapter already does (spend from it, change back to it), and add a way
-  to pick the address when positions sit on several (today refused).
+  ADA adapter already does (spend from it, change back to it).
 
 - **The Cloudflare error-code match is tested only against a reconstructed
   page.** `net.py` finds the code in `<span class="cf-error-code">`, but the
@@ -661,7 +660,8 @@ and released.
     all matched on chain. Also open: `withdraw-liquidity` routes to the
     protocol-side record whenever one exists, so a wallet that holds *both* a
     CACAO-only and a single-sided asset position in the same pool cannot reach
-    the asset-side one; it would need an explicit `--side`.
+    the asset-side one on an EVM chain; it would need an explicit `--side`
+    (on BTC/DASH/ZEC/ADA, `--address` reaches it).
   - **AVAX** — likewise nothing on Avalanche, for native AVAX or its tokens.
     The read paths *are* covered against the live chain (balance decoding, the
     chain id asked of the node, both tracked contracts' `decimals()` read back),

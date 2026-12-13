@@ -4514,6 +4514,50 @@ def test_withdraw_single_sided_still_triggers_from_the_asset_chain(monkeypatch):
     assert protocol.deposits == []
 
 
+# BIP-173's published example address, not anyone's wallet.
+BIP173_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+
+
+def test_withdraw_address_goes_to_the_asset_side_not_the_protocol_side(monkeypatch):
+    """--address names an asset-chain position. A RUNE/CACAO-side one in the
+    same pool must not be withdrawn in its place."""
+    import swapsack.cli as cli
+
+    seen, protocol = _wire_withdraw(monkeypatch, position=_symmetric_position())
+    args = build_parser().parse_args(
+        ["withdraw-liquidity", "--asset", "BTC", "--backend", "maya"]
+        + ["--address", BIP173_ADDRESS.upper()]
+    )
+    assert cli.cmd_withdraw_liquidity(args) == 0
+    assert seen["asset_chain"] == [f"-:{ASSET['BTC']}:10000"]
+    assert protocol.deposits == []
+    assert args.address == BIP173_ADDRESS  # the form the wallet scan yields
+
+
+@pytest.mark.parametrize(
+    ("asset", "address", "complaint"),
+    [
+        ("USDC-ETH", "0x" + "11" * 20, "only applies to BTC, DASH, ZEC, ADA"),
+        ("LTC", "x", "only applies to BTC, DASH, ZEC, ADA"),
+        ("BTC", "bc1qtypo", "--address"),
+    ],
+)
+def test_withdraw_refuses_a_bad_address_before_the_keystore(
+    monkeypatch, capsys, asset, address, complaint
+):
+    import swapsack.cli as cli
+
+    seen, protocol = _wire_withdraw(monkeypatch, position=None)
+    args = build_parser().parse_args(
+        ["withdraw-liquidity", "--asset", asset, "--backend", "maya"]
+        + ["--address", address]
+    )
+    assert cli.cmd_withdraw_liquidity(args) == 2
+    assert seen["loads"] == 0
+    assert seen["asset_chain"] == [] and protocol.deposits == []
+    assert complaint in capsys.readouterr().err
+
+
 def test_withdraw_refuses_while_lp_actions_are_paused(monkeypatch, capsys):
     """THORChain refuses every withdraw while LP actions are paused: the
     trigger fails on-chain with its fee spent. Refuse before the keystore."""
@@ -7037,14 +7081,14 @@ HOLDER = "bc1qholder"
 OTHER = "bc1qother"
 
 
-def _btc_position(address=HOLDER):
+def _btc_position(address=HOLDER, units=4000000000000):
     from swapsack.thorchain import parse_liquidity_provider
 
     return parse_liquidity_provider(
         {
             "asset": "BTC.BTC",
             "asset_address": address,
-            "units": "4000000000000",
+            "units": str(units),
             "asset_redeem_value": "150000",
             "cacao_redeem_value": "9000000000000",
         }
@@ -7060,13 +7104,17 @@ def _wire_utxo_withdraw(
     amount=None,
     lookup_error=None,
     inbound_error=None,
+    address=None,
+    built=False,
 ):
     """Run `_liquidity_utxo`'s withdraw against fakes; return what it reached.
 
     ``balances`` maps each used address to the sats it holds (0 = used, empty).
-    ``holder`` is one address or a tuple of them.
+    ``holder`` is one address, or a dict of each holder's pool units;
+    ``address`` is ``--address``. ``built`` lets the build succeed, to reach
+    the summary; otherwise it stops there.
     """
-    holders = (holder,) if isinstance(holder, str) else holder
+    holders = {holder: 4000000000000} if isinstance(holder, str) else holder
     import swapsack.cli as cli
     from swapsack.chains.coins import Utxo
 
@@ -7090,6 +7138,9 @@ def _wire_utxo_withdraw(
 
         def address_info(self, address):
             return None  # unused: scan_account is stubbed
+
+        def display_address(self, address):
+            return address
 
         def fetch_utxos(self, address, *, include_unconfirmed=False):
             value = balances[address]
@@ -7117,7 +7168,9 @@ def _wire_utxo_withdraw(
             seen["queried"].append((pool, address))
             if lookup_error is not None:
                 raise lookup_error
-            return _btc_position(address) if address in holders else None
+            if address not in holders:
+                return None
+            return _btc_position(address, holders[address])
 
     def fake_scan(*, derive_address, probe, account):
         return [
@@ -7127,14 +7180,24 @@ def _wire_utxo_withdraw(
 
     def fake_prepare(**kwargs):
         seen["prepared"].append(kwargs)
-        raise cli.SwapAborted("stop here")
+        if not built:
+            raise cli.SwapAborted("stop here")
+        return SimpleNamespace(
+            plan=SimpleNamespace(amount=10_001, inbound_address="bc1qvault"),
+            built=SimpleNamespace(fee=800),
+        )
 
+    monkeypatch.setattr(cli, "_confirm_and_execute", lambda *a: 0)
+    monkeypatch.setattr(cli, "_fee_note", lambda prepared: "")
     monkeypatch.setattr("swapsack.chains.scan.scan_account", fake_scan)
     monkeypatch.setattr(cli, "_liquidity_client", lambda args: FakeClient())
     monkeypatch.setattr("swapsack.swap.prepare_liquidity", fake_prepare)
-    args = build_parser().parse_args(
-        ["withdraw-liquidity", "--asset", "BTC", "--backend", "maya"]
-    )
+    argv = ["withdraw-liquidity", "--asset", "BTC", "--backend", "maya"]
+    argv += ["--bps", memo.split(":")[2]] if memo.startswith("-") else []
+    argv += ["--no-price-check"]
+    if address is not None:
+        argv += ["--address", address]
+    args = build_parser().parse_args(argv)
     rc = cli._liquidity_utxo(
         args,
         lambda args, passphrase="": FakeBtc(),
@@ -7184,12 +7247,92 @@ def test_withdraw_utxo_refuses_positions_on_two_addresses(monkeypatch, capsys):
     rc, seen = _wire_utxo_withdraw(
         monkeypatch,
         balances={OTHER: 2_000_000, HOLDER: 50_000},
-        holder=(OTHER, HOLDER),
+        holder={OTHER: 1_000, HOLDER: 3_000},
     )
     assert rc == 1
     assert seen["prepared"] == []
     err = capsys.readouterr().err
     assert OTHER in err and HOLDER in err
+    assert "--address" in err  # the way out
+    # Which is which: nothing else in the CLI shows sizes by address.
+    assert f"{OTHER}: 25.0%" in err and f"{HOLDER}: 75.0%" in err
+
+
+def test_withdraw_utxo_summary_names_the_position(monkeypatch, capsys):
+    """The memo is the same for every position in the pool, so the summary the
+    user confirms must say whose position goes, and how much of it."""
+    rc, _ = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 50_000},
+        holder={OTHER: 1_000, HOLDER: 3_000},
+        memo="-:BTC.BTC:1000",
+        address=HOLDER,
+        built=True,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"withdraw: 10.00% of the BTC.BTC position held by {HOLDER}" in out
+    assert OTHER not in out
+
+
+def test_add_liquidity_utxo_summary_claims_no_withdraw(monkeypatch, capsys):
+    rc, _ = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={HOLDER: 500_000},
+        memo="+:BTC.BTC",
+        amount=100_000,
+        built=True,
+    )
+    assert rc == 0
+    assert "withdraw:" not in capsys.readouterr().out
+
+
+def test_withdraw_utxo_address_picks_between_two_positions(monkeypatch):
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 50_000},
+        holder={OTHER: 1_000, HOLDER: 3_000},
+        address=HOLDER,
+    )
+    assert rc == 1  # fake_prepare's stop
+    (kwargs,) = seen["prepared"]
+    assert {u.address for u in kwargs["scanned_utxos"]} == {HOLDER}
+    assert seen["queried"] == [("BTC.BTC", HOLDER)]
+
+
+def test_withdraw_utxo_address_that_is_empty_is_not_swapped_for_another(
+    monkeypatch, capsys
+):
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 0},
+        holder={OTHER: 1_000, HOLDER: 3_000},
+        address=HOLDER,
+    )
+    assert rc == 1
+    assert seen["prepared"] == []
+    assert f"swapsack send --asset BTC --amount 0.00021602 {HOLDER}" in (
+        capsys.readouterr().err
+    )
+
+
+def test_withdraw_utxo_refuses_an_address_not_in_the_wallet(monkeypatch, capsys):
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch, balances={HOLDER: 50_000}, address="bc1qstranger"
+    )
+    assert rc == 1
+    assert seen["prepared"] == [] and seen["queried"] == []
+    err = capsys.readouterr().err
+    assert "bc1qstranger" in err and "not one of" in err
+
+
+def test_withdraw_utxo_refuses_an_address_without_a_position(monkeypatch, capsys):
+    rc, seen = _wire_utxo_withdraw(
+        monkeypatch, balances={OTHER: 2_000_000, HOLDER: 50_000}, address=OTHER
+    )
+    assert rc == 1
+    assert seen["prepared"] == []
+    assert f"no BTC.BTC position on maya under {OTHER}" in capsys.readouterr().err
 
 
 def test_withdraw_utxo_refuses_when_the_lp_lookup_fails(monkeypatch, capsys):
