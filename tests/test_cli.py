@@ -335,6 +335,33 @@ def test_token_pool_assets_uppercases_contract():
     ]
 
 
+def test_usdt_tron_balance_reaches_the_sheet(monkeypatch):
+    """USDT-TRON must be a row of its own, paired with its THORChain pool."""
+    import swapsack.cli as cli
+    from swapsack.chains.tron import TronAdapter
+
+    adapter = TronAdapter()
+    monkeypatch.setattr(adapter, "fetch_token_balance", lambda contract, address: 5_000)
+    [(row, pool)] = cli._token_rows_with_pools(adapter, MNEMONIC)
+    assert row.label == "USDT-TRON"
+    assert row.amount == pytest.approx(0.005)
+    assert pool == cli.ASSET["USDT-TRON"]
+
+
+def test_every_adapter_with_token_balances_declares_its_tokens():
+    """`balance` finds tokens through ``tracked_tokens``: an adapter that can
+    report token balances but declares none would hide them without a word."""
+    import swapsack.cli as cli
+
+    args = build_parser().parse_args(["balance"])
+    undeclared = [
+        adapter.chain
+        for adapter in cli._wallet_adapters(args)
+        if hasattr(adapter, "token_balances") and not cli._token_pool_assets(adapter)
+    ]
+    assert undeclared == []
+
+
 def test_token_pool_assets_empty_without_tracked_tokens():
     from swapsack.cli import _token_pool_assets
 

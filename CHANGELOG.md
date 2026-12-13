@@ -182,6 +182,10 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Fixed
 
+- **`balance` shows USDT-TRON again.** Since 0.2.0 it was left off the sheet
+  without a word: no row, no mention under `zero:`, and missing from the
+  total. The funds were never affected.
+
 - **A TRON spend (TRX or USDT-TRON) no longer fails with `ValueError:
   expired`.** A TRON transaction expires 60 seconds after it is built, and
   the steps before signing (lookups, the confirmation prompt) could take

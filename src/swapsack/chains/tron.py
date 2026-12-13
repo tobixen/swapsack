@@ -208,6 +208,8 @@ class TronAdapter(HttpClient):
     # typed (an LP withdraw's dust+step trigger). Declared per class, never
     # defaulted: a silent 1 broke TRON.
     amount_step = THORCHAIN_UNITS_PER_SUN  # a sun
+    # `balance` finds the token rows (and their pools) through this attribute.
+    tracked_tokens = TRACKED_TOKENS
 
     def __init__(
         self,
@@ -350,7 +352,7 @@ class TronAdapter(HttpClient):
                 decimals=decimals,
                 addresses=(address,),
             )
-            for symbol, contract, decimals in TRACKED_TOKENS
+            for symbol, contract, decimals in self.tracked_tokens
         ]
 
     # --- spending FROM Tron (swap source + liquidity deposit) ---------------
