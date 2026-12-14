@@ -4481,10 +4481,18 @@ class _FakeProtocolAdapter:
         return SimpleNamespace(problems=[], plan=SimpleNamespace(memo=kwargs["memo"]))
 
 
-def _wire_withdraw(monkeypatch, *, position, protocol=None, lp_paused=False):
+def _wire_withdraw(
+    monkeypatch,
+    *,
+    position,
+    protocol=None,
+    lp_paused=False,
+    halted=False,
+    pool_status="Available",
+):
     """Route cmd_withdraw_liquidity's lookups at fakes; return what it reached."""
     import swapsack.cli as cli
-    from swapsack.thorchain import ChainStatus
+    from swapsack.thorchain import ChainStatus, PoolDepth
 
     protocol = protocol or _FakeProtocolAdapter()
     seen = {"loads": 0, "asset_chain": [], "executed": []}
@@ -4506,7 +4514,7 @@ def _wire_withdraw(monkeypatch, *, position, protocol=None, lp_paused=False):
                     gas_rate_units="",
                     outbound_fee=0,
                     dust_threshold=0,
-                    halted=False,
+                    halted=halted,
                     global_trading_paused=False,
                     chain_trading_paused=False,
                     lp_actions_paused=lp_paused,
@@ -4516,6 +4524,17 @@ def _wire_withdraw(monkeypatch, *, position, protocol=None, lp_paused=False):
 
         def mimir(self):
             return {}
+
+        def last_height(self):
+            return 1000
+
+        def pool(self, asset):
+            return PoolDepth(
+                asset=asset,
+                balance_asset=10**13,
+                balance_protocol=10**16,
+                status=pool_status,
+            )
 
         def liquidity_provider(self, pool, address):
             if isinstance(position, Exception):
@@ -4584,6 +4603,122 @@ def test_withdraw_symmetric_honours_partial_bps(monkeypatch):
     assert protocol.deposits[0]["memo"] == f"-:{WITHDRAW_POOL}:2500"
 
 
+# BIP-173's published example address, not anyone's wallet.
+BIP173_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+
+
+def _withdraw_as_cacao(*extra, asset="USDC-ETH", backend="maya"):
+    return build_parser().parse_args(
+        ["withdraw-liquidity", "--asset", asset, "--backend", backend]
+        + ["--protocol-only", *extra]
+    )
+
+
+def test_withdraw_symmetric_wholly_as_cacao_despite_a_trading_halt(monkeypatch, capsys):
+    import swapsack.cli as cli
+
+    seen, protocol = _wire_withdraw(
+        monkeypatch, position=_symmetric_position(), halted=True
+    )
+    assert cli.cmd_withdraw_liquidity(_withdraw_as_cacao("--bps", "100")) == 0
+    assert seen["asset_chain"] == []
+    assert protocol.deposits[0]["memo"] == f"-:{WITHDRAW_POOL}:100:MAYA.CACAO"
+    out = capsys.readouterr().out
+    assert EVM_ADDRESS not in out  # nothing lands there
+    # 1% of the 176.8 CACAO side, doubled by the converted asset side.
+    assert "everything as CACAO" in out and "3.53" in out
+
+
+def test_withdraw_as_cacao_needs_no_payout_asset_for_a_cacao_only_position(monkeypatch):
+    """Maya pays those in CACAO anyway, and refuses a named payout asset while
+    the pool is not Available."""
+    import dataclasses
+
+    import swapsack.cli as cli
+
+    position = dataclasses.replace(_symmetric_position(), asset_address="")
+    _, protocol = _wire_withdraw(monkeypatch, position=position, pool_status="Staged")
+    assert cli.cmd_withdraw_liquidity(_withdraw_as_cacao()) == 0
+    assert protocol.deposits[0]["memo"] == f"-:{WITHDRAW_POOL}:10000"
+
+
+def _pending_position(**pending):
+    """A two-sided add of which only one leg has arrived: no units yet."""
+    import dataclasses
+
+    return dataclasses.replace(
+        _symmetric_position(),
+        units=0,
+        asset_redeem_value=0,
+        protocol_redeem_value=0,
+        **pending,
+    )
+
+
+def test_withdraw_as_cacao_refuses_a_pending_asset_leg(monkeypatch, capsys):
+    """Maya returns a pending asset on its own chain whatever the memo names,
+    so it would be stuck there while signing is halted."""
+    import swapsack.cli as cli
+
+    position = _pending_position(pending_asset=20 * 10**8)
+    seen, protocol = _wire_withdraw(monkeypatch, position=position, halted=True)
+    assert cli.cmd_withdraw_liquidity(_withdraw_as_cacao()) == 1
+    assert protocol.deposits == [] and seen["executed"] == []
+    assert "pending" in capsys.readouterr().err
+
+
+def test_withdraw_of_a_pending_add_says_what_comes_back(monkeypatch, capsys):
+    """Maya and THORChain return pending amounts whole, whatever the --bps."""
+    import swapsack.cli as cli
+
+    position = _pending_position(pending_protocol=5 * 10**10)
+    _, protocol = _wire_withdraw(monkeypatch, position=position)
+    assert cli.cmd_withdraw_liquidity(_withdraw_as_cacao("--bps", "100")) == 0
+    assert protocol.deposits[0]["memo"] == f"-:{WITHDRAW_POOL}:100"
+    out = capsys.readouterr().out
+    assert "5.0000 CACAO" in out and "whatever --bps" in out
+    assert "1.00% of" not in out
+
+
+@pytest.mark.parametrize(
+    ("wiring", "complaint"),
+    [
+        ({"position": None}, "only in its own asset"),
+        ({"pool_status": "Staged"}, "Staged"),
+    ],
+)
+def test_withdraw_as_cacao_refuses_what_maya_would_not_honour(
+    monkeypatch, capsys, wiring, complaint
+):
+    import swapsack.cli as cli
+
+    wiring = {"position": _symmetric_position(), **wiring}
+    seen, protocol = _wire_withdraw(monkeypatch, **wiring)
+    assert cli.cmd_withdraw_liquidity(_withdraw_as_cacao()) == 1
+    assert seen["asset_chain"] == [] and protocol.deposits == []
+    assert complaint in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("extra", "options", "complaint"),
+    [
+        ([], {"backend": "thorchain"}, "--backend maya"),
+        (["--address", BIP173_ADDRESS], {"asset": "BTC"}, "--address"),
+    ],
+)
+def test_withdraw_as_cacao_refuses_bad_options_before_the_keystore(
+    monkeypatch, capsys, extra, options, complaint
+):
+    import swapsack.cli as cli
+
+    seen, protocol = _wire_withdraw(monkeypatch, position=_symmetric_position())
+    args = _withdraw_as_cacao(*extra, **options)
+    assert cli.cmd_withdraw_liquidity(args) == 2
+    assert seen["loads"] == 0 and protocol.deposits == []
+    err = capsys.readouterr().err
+    assert "--protocol-only" in err and complaint in err
+
+
 def test_withdraw_single_sided_still_triggers_from_the_asset_chain(monkeypatch):
     """A single-sided position IS filed under the asset address; that path must
     keep working exactly as before."""
@@ -4596,10 +4731,6 @@ def test_withdraw_single_sided_still_triggers_from_the_asset_chain(monkeypatch):
     assert cli.cmd_withdraw_liquidity(args) == 0
     assert seen["asset_chain"] == [f"-:{ASSET['BTC']}:10000"]
     assert protocol.deposits == []
-
-
-# BIP-173's published example address, not anyone's wallet.
-BIP173_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
 
 
 def test_withdraw_address_goes_to_the_asset_side_not_the_protocol_side(monkeypatch):

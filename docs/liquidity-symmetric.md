@@ -141,7 +141,9 @@ The withdraw memo has five fields — `-:POOL:BPS:WITHDRAWAL_ASSET:PAIR_ADDRESS`
   requires the LP's asset address to equal the tx sender.
 - Field 4 empty = **proportional, both-sides withdraw** (asset to the `0x…`,
   CACAO to the `maya1…`). Naming an asset there takes it all on one side
-  instead; Maya refuses that while the pool is not `Available`.
+  instead; Maya refuses that while the pool is not `Available`, and ignores it
+  for a one-sided position or while mimir `PauseAsymWithdrawal-<chain>` is set
+  (`withdraw_current.go:assetToWithdrawV89`).
 
 **What the CLI does** (`cmd_withdraw_liquidity`): it asks which shape the
 position is — one `liquidity_provider` lookup under the `maya1…`/`thor1…`
@@ -156,6 +158,29 @@ address — and then
 - **lookup failed**: aborts. Falling back to the asset chain would spend a
   transaction that cannot match a symmetric position, and the user would read
   the silence as a completed exit.
+
+**Wholly as CACAO** (`--protocol-only`, Maya only): the same trigger with
+`MAYA.CACAO` in field 4. The payout is native, so it needs no signature on the
+asset's chain. Two halts have to be told apart here:
+
+- `halted` in Maya's `inbound_addresses` is only the *trading* halt
+  (`querier.go`: `isGlobalTradingHalt || isChainTradingPaused`).
+- The withdraw handler (`handler_withdraw.go:validateV128`) asks `IsChainHalted`
+  and `IsLPPaused` instead: `HALTCHAINGLOBAL`, `HALT<chain>CHAIN` and
+  `SOLVENCYHALT<chain>CHAIN` (in effect when 0 < value < height),
+  `NODEPAUSECHAINGLOBAL` (when value > height), and `PAUSELP`/`PAUSELP<chain>`.
+
+`require_lp_withdraw_open` uses the second set for a CACAO payout. For any other
+withdraw a trading halt still refuses, and so does a signing halt
+(`HALTSIGNING`, `HALTSIGNING<chain>`), which `halted` does not show: Maya would
+accept the trigger, remove the liquidity, and leave the asset side waiting for
+signing to resume. THORChain's handler was not checked for the same difference, so the option is not offered
+there. A halt of Maya's own chain (`HALTMAYACHAIN`) refuses every withdraw.
+
+A pending add (no units, one leg arrived) ignores both the payout asset and the
+`BPS`: Maya returns each leg on its own chain (`withdraw_current.go`). So
+`--protocol-only` refuses one that holds the asset. The conversion slip follows
+`calcAsymWithdrawalV1` (`liquidity.one_sided_payout`).
 
 The pair-address form (`-:POOL:BPS::maya1…`) is the other way to reach the same
 place and is *not* implemented — one shape is enough, and the CACAO trigger is

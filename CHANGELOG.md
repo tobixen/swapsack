@@ -42,6 +42,11 @@ automatically from git tags (PEP 440 / SemVer).
   CACAO-side one in that pool too. Before you confirm, it lists the
   positions on your other addresses that the withdraw leaves untouched.
 
+- **`withdraw-liquidity --protocol-only`** takes a two-sided Maya position
+  out wholly as CACAO. That also works while Maya has trading or signing
+  halted for the asset's chain, when an ordinary withdraw is refused. Not yet
+  tried with real funds, so start with a small `--bps`.
+
 - **CACAO liquidity without another asset.** `add-liquidity --protocol-only`
   adds CACAO (or RUNE) alone to one pool; `--amount` is then CACAO (or RUNE),
   and the position withdraws entirely in that token through the usual

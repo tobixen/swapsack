@@ -196,6 +196,8 @@ class ThorchainLike(Protocol):
 
     def mimir(self) -> dict: ...
 
+    def last_height(self) -> int: ...
+
     def pool(self, asset: str) -> PoolDepth: ...
 
 
@@ -242,7 +244,27 @@ def lp_deposit_pause_reason(mimir: dict, pool: str) -> str | None:
     return None
 
 
-def require_lp_withdraw_open(thorchain: ThorchainLike, chain: str) -> None:
+def _maya_chain_halt_reason(mimir: dict, chain: str, height: int) -> str | None:
+    """The mimir key by which Maya counts ``chain``, or its own, as halted.
+
+    mayanode ``keeper_halt.go:IsChainHalted``. A trading or signing halt is not
+    one of these, although ``inbound_addresses`` says ``halted`` for the former.
+    Maya's own chain counts, as its native transactions fail while it is halted.
+    """
+    keys = ["HALTCHAINGLOBAL"]
+    for name in (chain, "MAYA"):
+        keys += [f"HALT{name}CHAIN", f"SOLVENCYHALT{name}CHAIN"]
+    for key in keys:
+        if 0 < int(mimir.get(key, 0) or 0) < height:
+            return key
+    if int(mimir.get("NODEPAUSECHAINGLOBAL", 0) or 0) > height:
+        return "NODEPAUSECHAINGLOBAL"
+    return None
+
+
+def require_lp_withdraw_open(
+    thorchain: ThorchainLike, chain: str, *, protocol_payout: bool = False
+) -> None:
     """Abort unless ``thorchain`` would accept an LP withdraw for ``chain``.
 
     The node refuses a withdraw "while chain is halted or paused LP actions"
@@ -250,13 +272,43 @@ def require_lp_withdraw_open(thorchain: ThorchainLike, chain: str) -> None:
     same. Where ``inbound_addresses`` reports ``chain_lp_actions_paused``
     (THORChain), that flag is the node's own verdict; where it does not (Maya),
     the ``PAUSELP``/``PAUSELP<chain>`` mimir keys stand in for it.
+
+    ``protocol_payout`` is for a Maya withdraw triggered and paid out wholly in
+    CACAO, which nothing on ``chain`` has to sign for. Maya's ``halted`` flag
+    only means that trading is halted, so such a withdraw is judged by the keys
+    its handler reads instead. Any other withdraw is refused then, and during a
+    signing halt, which ``halted`` does not show: Maya would accept it, and owe
+    the asset side until signing resumes.
     """
     network = _network_name(thorchain)
     status = thorchain.inbound_addresses().get(chain)
     if status is None:
         raise SwapAborted(f"{chain} is not listed by {network}'s inbound addresses")
     reasons = []
-    if status.halted:
+    if getattr(thorchain, "path_prefix", "thorchain") == "mayachain":
+        mimir = thorchain.mimir()
+        key = _maya_chain_halt_reason(mimir, chain, thorchain.last_height())
+        asym_key = f"PAUSEASYMWITHDRAWAL-{chain}"
+        # Any value counts: one that takes effect soon may do so before payout.
+        signing_halted = any(
+            int(mimir.get(k, 0) or 0) > 0
+            for k in ("HALTSIGNING", f"HALTSIGNING{chain}")
+        )
+        if key:
+            halted = "Maya's own" if "MAYA" in key else f"the {chain}"
+            reasons.append(f"{halted} chain is halted (mimir {key})")
+        elif protocol_payout:
+            if int(mimir.get(asym_key, 0) or 0) > 0:
+                reasons.append(f"one-sided payouts are paused (mimir {asym_key})")
+        elif status.halted or signing_halted:
+            what = "signing" if signing_halted else "trading"
+            raise SwapAborted(
+                f"{what} is halted for {chain} on {network}, so the "
+                f"{chain} side of a withdraw may not be paid out until that "
+                f"ends. Not broadcasting. A two-sided or CACAO-only position "
+                f"can be taken out wholly as CACAO with --protocol-only"
+            )
+    elif status.halted:
         reasons.append(f"the {chain} chain is halted")
     if status.lp_actions_paused:
         reasons.append(f"LP actions paused for {chain}")

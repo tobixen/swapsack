@@ -81,9 +81,31 @@ def _check_basis_points(basis_points: int) -> None:
         )
 
 
-def withdraw_liquidity_memo(pool: str, basis_points: int) -> str:
+def withdraw_liquidity_memo(
+    pool: str, basis_points: int, payout_asset: str | None = None
+) -> str:
+    """``payout_asset`` takes a *two-sided* position out wholly in that asset.
+
+    Maya ignores it for a one-sided position, and refuses it while the pool is
+    not ``Available``.
+    """
     _check_basis_points(basis_points)
-    return f"-:{pool}:{basis_points}"
+    memo = f"-:{pool}:{basis_points}"
+    return f"{memo}:{payout_asset}" if payout_asset else memo
+
+
+def one_sided_payout(share: int, depth: int) -> int:
+    """What a two-sided withdraw pays when taken wholly on one side.
+
+    ``share`` is the part of that side being withdrawn and ``depth`` the pool's
+    whole balance of it, in the same units. This is mayanode's
+    ``calcAsymWithdrawalV1``, ``s*A*(2T^2 - 2Ts + s^2)/T^3``, with ``s/T``
+    written as ``share/depth``: twice the share, less the slip of converting
+    the other side inside the pool.
+    """
+    if depth <= 0:
+        raise ValueError(f"empty pool depth: {depth}")
+    return share * (2 * depth**2 - 2 * depth * share + share**2) // depth**2
 
 
 def pair_amount(asset_amount: int, balance_asset: int, balance_protocol: int) -> int:

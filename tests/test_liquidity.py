@@ -6,6 +6,7 @@ from swapsack.liquidity import (
     POOL_DEPOSIT_MEMO,
     POOL_WITHDRAW_AMOUNT,
     add_liquidity_memo,
+    one_sided_payout,
     pair_amount,
     pool_withdraw_memo,
     symmetric_add_memo,
@@ -91,3 +92,22 @@ def test_protocol_pools_table():
     maya, thor = PROTOCOL_POOLS["mayachain"], PROTOCOL_POOLS["thorchain"]
     assert (maya.token, maya.decimals, maya.name) == ("CACAO", 10, "CACAO Pool")
     assert (thor.token, thor.decimals, thor.name) == ("RUNE", 8, "RUNEPool")
+
+
+def test_withdraw_memo_can_name_the_payout_asset():
+    memo = withdraw_liquidity_memo("ETH.USDC-0XA0B8", 100, "MAYA.CACAO")
+    assert memo == "-:ETH.USDC-0XA0B8:100:MAYA.CACAO"
+
+
+def test_one_sided_payout_follows_mayas_formula():
+    # calcAsymWithdrawalV1: s*A*(2T^2 - 2Ts + s^2) / T^3
+    t, s, a = 1000, 100, 50_000
+    share = a * s // t
+    assert one_sided_payout(share, a) == s * a * (2 * t * t - 2 * t * s + s * s) // t**3
+    # A tiny share loses next to nothing against twice its own side.
+    assert one_sided_payout(10, 10**9) == 19
+
+
+def test_one_sided_payout_rejects_an_empty_pool():
+    with pytest.raises(ValueError, match="empty pool"):
+        one_sided_payout(1, 0)

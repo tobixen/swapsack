@@ -174,6 +174,16 @@ What you get and what it costs:
   refuse them, with the trigger's fee spent all the same; on 2026-11-30
   THORChain had every LP action paused.  `withdraw-liquidity` checks first and
   refuses, naming the reason.
+* **On Maya, a two-sided position can leave wholly as CACAO:**
+  `withdraw-liquidity --backend maya --protocol-only`.  Nothing then has to be
+  signed on the asset's chain, so it also works while Maya has only *trading*
+  or *signing* halted there, when an ordinary withdraw is refused because the
+  asset side could get stuck.  Converting the asset side costs slip; the
+  summary shows about how much CACAO you get.  A one-sided asset position is
+  always paid in its own asset and has to wait.  Not yet tried with real
+  funds, so start with a small `--bps`.  An add still waiting for its other
+  leg is returned as it came, so the option refuses one whose asset leg has
+  arrived.
 
 See [docs/liquidity-symmetric.md](docs/liquidity-symmetric.md) for the
 mechanics and the full safety protocol.

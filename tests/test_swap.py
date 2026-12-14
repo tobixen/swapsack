@@ -103,6 +103,9 @@ class FakeThor:
     def liquidity_provider(self, pool, address):
         return getattr(self, "lp_record", None)
 
+    def last_height(self):
+        return 1000
+
     def constants(self):
         return getattr(self, "constants_payload", {"int_64_values": {}})
 
@@ -629,6 +632,89 @@ def test_withdraw_ignores_a_deposit_only_pause():
         status=_lp_status(lp_paused=None), mimir={"PAUSELPDEPOSIT-ZEC-ZEC": 1}
     )
     require_lp_withdraw_open(thor, "ZEC")
+
+
+def _maya_trading_halt(mimir=None):
+    # Maya on 2026-12-14: HALTETHTRADING=1 and HALTSIGNINGETH=1, which its
+    # inbound_addresses reports as plain "halted". FakeThor's height is 1000.
+    return FakeThor(
+        status=_lp_status("ETH", halted=True),
+        mimir={"HALTETHTRADING": 1, "HALTSIGNINGETH": 1, **(mimir or {})},
+        path_prefix="mayachain",
+    )
+
+
+def test_cacao_payout_is_open_during_a_mere_trading_halt():
+    require_lp_withdraw_open(_maya_trading_halt(), "ETH", protocol_payout=True)
+
+
+def test_ordinary_withdraw_stays_refused_during_a_trading_halt():
+    # Maya would accept the trigger, but the ETH side could not be signed for.
+    with pytest.raises(SwapAborted, match="--protocol-only"):
+        require_lp_withdraw_open(_maya_trading_halt(), "ETH")
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("HALTCHAINGLOBAL", 1),
+        ("HALTETHCHAIN", 999),
+        ("SOLVENCYHALTETHCHAIN", 999),
+        ("NODEPAUSECHAINGLOBAL", 1001),
+        ("PAUSELP", 1),
+        ("PAUSELPETH", 1),
+        ("PAUSEASYMWITHDRAWAL-ETH", 1),
+    ],
+)
+def test_cacao_payout_refused_when_maya_itself_would(key, value):
+    thor = _maya_trading_halt({key: value})
+    with pytest.raises(SwapAborted, match=key):
+        require_lp_withdraw_open(thor, "ETH", protocol_payout=True)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("HALTETHCHAIN", 0),
+        ("HALTETHCHAIN", 1000),  # takes effect after this height
+        ("HALTARBCHAIN", 1),  # another chain
+        ("NODEPAUSECHAINGLOBAL", 1000),  # expired
+    ],
+)
+def test_cacao_payout_ignores_halts_not_in_effect(key, value):
+    thor = _maya_trading_halt({key: value})
+    require_lp_withdraw_open(thor, "ETH", protocol_payout=True)
+
+
+@pytest.mark.parametrize("key", ["HALTSIGNING", "HALTSIGNINGETH"])
+def test_ordinary_withdraw_refused_during_a_signing_only_halt(key):
+    # inbound_addresses says "halted" for a trading halt only, but it is the
+    # signing that pays the ETH side out.
+    thor = FakeThor(status=_lp_status("ETH"), mimir={key: 1}, path_prefix="mayachain")
+    with pytest.raises(SwapAborted, match="--protocol-only"):
+        require_lp_withdraw_open(thor, "ETH")
+    require_lp_withdraw_open(thor, "ETH", protocol_payout=True)
+
+
+def test_ordinary_withdraw_ignores_another_chains_signing_halt():
+    thor = FakeThor(
+        status=_lp_status("ETH"),
+        mimir={"HALTSIGNINGARB": 1},
+        path_prefix="mayachain",
+    )
+    require_lp_withdraw_open(thor, "ETH")
+
+
+@pytest.mark.parametrize("protocol_payout", [True, False])
+def test_withdraw_refused_while_mayas_own_chain_is_halted(protocol_payout):
+    # The MsgDeposit that triggers it would fail, with its fee spent.
+    thor = FakeThor(
+        status=_lp_status("ETH"),
+        mimir={"HALTMAYACHAIN": 1},
+        path_prefix="mayachain",
+    )
+    with pytest.raises(SwapAborted, match="HALTMAYACHAIN"):
+        require_lp_withdraw_open(thor, "ETH", protocol_payout=protocol_payout)
 
 
 def test_withdraw_refused_for_a_chain_the_node_does_not_list():

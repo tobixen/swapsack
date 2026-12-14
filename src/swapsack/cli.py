@@ -3067,13 +3067,22 @@ def cmd_withdraw_liquidity(args: argparse.Namespace) -> int:
     factory = _lp_asset_factory(pool.split(".", 1)[0])
     if factory is not None and _lp_backend_refused(args, factory(args)):
         return 2
+    if args.protocol_only and (args.backend != "maya" or args.address is not None):
+        print(
+            "--protocol-only needs --backend maya, and cannot be combined with "
+            "--address (which names a position that pays only in its own asset)",
+            file=sys.stderr,
+        )
+        return 2
     if args.address is not None and not _withdraw_address_ok(args, pool):
         return 2
     # Also before the keystore: a paused or halted network fails the trigger
     # on-chain whichever side it is sent from, and the fee is spent.
     try:
         with _liquidity_client(args) as be:
-            require_lp_withdraw_open(be, pool.split(".", 1)[0])
+            require_lp_withdraw_open(
+                be, pool.split(".", 1)[0], protocol_payout=args.protocol_only
+            )
     except (SwapAborted, ValueError, *HTTP_ERRORS) as exc:
         print(f"ABORTED: {exc}", file=sys.stderr)
         return 1
@@ -3092,6 +3101,13 @@ def cmd_withdraw_liquidity(args: argparse.Namespace) -> int:
         return 1
     if position is not None:
         return _withdraw_from_protocol_side(args, memo, credentials, position)
+    if args.protocol_only:
+        print(
+            f"ABORTED: no two-sided or CACAO-only {pool} position found; a "
+            f"one-sided {args.asset} position is paid out only in its own asset",
+            file=sys.stderr,
+        )
+        return 1
     return _liquidity(args, memo=memo, amount=None, credentials=credentials)
 
 
@@ -3150,8 +3166,45 @@ def _withdraw_from_protocol_side(
     A native ``MsgDeposit`` carrying dust and the ordinary ``-:POOL:<bps>``
     memo. Both sides come back proportionally — the asset to the asset address
     the protocol has on file, the RUNE/CACAO to the address that signs this.
+    With ``--protocol-only`` the memo names CACAO, and everything comes there.
     """
-    from swapsack.liquidity import WITHDRAW_TRIGGER_AMOUNT
+    from swapsack.liquidity import (
+        WITHDRAW_TRIGGER_AMOUNT,
+        one_sided_payout,
+        withdraw_liquidity_memo,
+    )
+
+    # An add still waiting for its other leg: no units, and the network returns
+    # what did arrive, all of it and each coin on its own chain, whatever the
+    # memo asks for (mayanode withdraw_current.go, the lp.Units.IsZero branch).
+    pending = not position.units
+    if pending and args.protocol_only and position.pending_asset:
+        print(
+            f"ABORTED: this {position.pool} position is a pending add. Maya "
+            f"returns its {args.asset} on the asset's own chain and not as "
+            f"CACAO, and it may be stuck there while signing is halted. Try "
+            f"without --protocol-only once the halts are over",
+            file=sys.stderr,
+        )
+        return 1
+    # A position with no asset address is paid out in RUNE/CACAO regardless.
+    convert = args.protocol_only and bool(position.asset_address) and not pending
+    payout = 0
+    if convert:
+        try:
+            with _liquidity_client(args) as be:
+                depth = be.pool(position.pool)
+            if depth.status != "Available":
+                raise SwapAborted(
+                    f"the {position.pool} pool is {depth.status or 'of unknown status'}"
+                    f"; Maya converts a withdraw only while it is Available"
+                )
+            share = position.protocol_redeem_value * args.bps // 10000
+            payout = one_sided_payout(share, depth.balance_protocol)
+        except (SwapAborted, ValueError, *HTTP_ERRORS) as exc:
+            print(f"ABORTED: {exc}", file=sys.stderr)
+            return 1
+        memo = withdraw_liquidity_memo(position.pool, args.bps, ASSET["CACAO"])
 
     _warn_liquidity_risks()
     mnemonic, passphrase = credentials
@@ -3166,16 +3219,33 @@ def _withdraw_from_protocol_side(
         # No asset address: a RUNE/CACAO-only add, which the protocol pays
         # out wholly on its own side.
         kind = "SYMMETRIC" if position.asset_address else f"{protocol.symbol}-ONLY"
-        print(
-            f"withdraw: {args.bps / 100:.2f}% of a {kind} {position.pool} "
-            f"position ({protocol.symbol}-side, units {position.units})"
-        )
+        if pending:
+            print(f"withdraw: a PENDING {position.pool} add, all of it, whatever --bps")
+        else:
+            print(
+                f"withdraw: {args.bps / 100:.2f}% of a {kind} {position.pool} "
+                f"position ({protocol.symbol}-side, units {position.units})"
+            )
         print(
             f"trigger:  dust {protocol.symbol} MsgDeposit on {protocol.chain} "
             f"from {address}"
         )
         print(f"memo:     {memo}")
-        if position.asset_address:
+        if pending:
+            parts = []
+            if position.pending_asset:
+                amount = position.pending_asset / THORCHAIN_UNIT
+                parts.append(f"{amount:.8f} {args.asset} to {position.asset_address}")
+            if position.pending_protocol:
+                amount = position.pending_protocol / 10**protocol.decimals
+                parts.append(f"{amount:.4f} {protocol.symbol} to {address}")
+            print(f"returns:  {', '.join(parts) or 'nothing'}, before fees")
+        elif convert:
+            print(
+                f"returns:  everything as {protocol.symbol} to {address}, about "
+                f"{payout / 10**protocol.decimals:.4f} before fees"
+            )
+        elif position.asset_address:
             print(
                 f"returns:  the asset side to {position.asset_address}, "
                 f"the {protocol.symbol} side to {address}"
@@ -5411,6 +5481,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--address",
         help="withdraw the single-sided position held by this address of yours "
         "(BTC/DASH/ZEC/ADA; needed when several hold one)",
+    )
+    s.add_argument(
+        "--protocol-only",
+        action="store_true",
+        help="EXPERIMENTAL, maya only: take a two-sided position out wholly as "
+        "CACAO. Works while trading or signing is halted for the asset's chain",
     )
     _add_liquidity_backend_arg(s)
     _add_broadcast_args(s)
