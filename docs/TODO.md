@@ -642,8 +642,8 @@ and released.
     `SWAPSACK_DASH_MNEMONIC` / `SWAPSACK_ZEC_MNEMONIC` (seeds in
     `docs/testnet.md`). Otherwise feature-complete (hold/balance/send/sweep/
     swap-from/LP); proving the remaining broadcasts is all that is left. DASH: a single-sided
-    LP add is proven (checked 2026-11-23); send/sweep, swap-from and the
-    withdraw are not. See
+    LP add is proven (checked 2026-11-23), and so are the withdraw and
+    swap-from (by 2026-12-17); send/sweep is not. See
     `docs/dash.md`, `docs/zcash.md`. ZEC on **THORChain** (pool since 3.21)
     has had its ZIP-320 `tex1…` vault paid as P2PKH: a single-sided
     `add-liquidity --asset ZEC` was proven on mainnet on both THORChain and

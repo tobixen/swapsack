@@ -299,7 +299,8 @@ automatically from git tags (PEP 440 / SemVer).
   An `add-liquidity` at or below the dust threshold is refused, since it too
   would be lost. A full single-sided BTC withdraw on Maya has since been done
   this way with real funds (2026-11-27); a ZEC withdraw on Maya
-  followed (2026-12-01); DASH and ADA withdraws are still untried.
+  followed (2026-12-01), then a full DASH one (by 2026-12-17); ADA
+  withdraws are still untried.
 
 - **DASH keeps working when insight.dash.org is down.** Reads and broadcasts
   now fall over to a second explorer (a Blockbook run by Atomic Wallet) when

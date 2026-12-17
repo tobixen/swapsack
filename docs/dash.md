@@ -2,7 +2,8 @@
 
 Status: **all phases (0–3) are DONE** (2026-07-10): destination, Hold +
 Balance, send/sweep, swap-**from** and single-sided LP (Maya, pairs with
-CACAO). A single-sided LP add is proven on mainnet (checked 2026-11-23); every
+CACAO). A single-sided LP add is proven on mainnet (checked 2026-11-23), and so
+are the withdraw and swap-from (by 2026-12-17); every
 other spend path ships **unproven on mainnet** (no Dash testnet; an
 opt-in mainnet self-sweep test exists — see `docs/testnet.md`) — test with a
 tiny amount first. This note records the findings from scoping "full support
