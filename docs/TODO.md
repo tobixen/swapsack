@@ -696,8 +696,13 @@ and released.
     (verified, not assumed — a real channel to `zec.rocks:443` came up with the
     patch in place). So `unshare -rn -- uv run --no-sync pytest -q` (after a
     `uv sync`, which itself needs the network) remains the definitive check —
-    it is the kernel saying no rather than us. Worth considering for CI, where
-    the sync and the run are separate steps anyway.
+    it is the kernel saying no rather than us. **CI now runs the unit suite
+    that way** (`tests.yml`), so such a leak fails the build rather than
+    waiting for someone to remember the command. A subprocess is the same
+    kind of hole: a throwaway test shelling out to `curl` passed under the
+    guard and failed under `unshare -rn` (2026-12-19). ubuntu-24.04 runners
+    restrict unprivileged user namespaces through AppArmor, so the workflow
+    sets `kernel.apparmor_restrict_unprivileged_userns=0` with sudo first.
   - The guard is **per-test**, so a module doing I/O at *import* time still
     escapes it (collection happens before fixtures). Nothing does today.
   Five tests were leaking when the guard first ran: `send`/`status` price their

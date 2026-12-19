@@ -21,4 +21,20 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest
+      # The unit suite must not touch the network. tests/conftest.py refuses
+      # Python sockets and grpc channels, but anything connecting below that
+      # (a C-level client, a subprocess like curl) slips past it. Running in an
+      # empty network namespace is the kernel saying no instead. `uv sync` runs
+      # first because uv itself needs the network to install anything.
+      - run: uv sync
+      # ubuntu-24.04 (ubuntu-latest) restricts unprivileged user namespaces
+      # through AppArmor, so `unshare -r` fails with EPERM there
+      # (actions/runner-images#10443). The runner has passwordless sudo; lift
+      # the restriction for this throwaway VM. Older images lack the sysctl.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Unit tests, with no network
+        run: unshare -rn -- uv run --no-sync pytest

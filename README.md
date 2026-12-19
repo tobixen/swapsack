@@ -574,9 +574,9 @@ refuses outbound connections (sockets and grpc channels) in any test not marked
 `network`, and names the offending test if one tries. Live I/O belongs behind
 `-m network` — a test that quietly makes a real call does not look broken, it
 looks flaky, and only when the remote host happens to be down. The guard cannot
-see a client that connects from C without a Python socket, so
+see a client that connects from C without a Python socket (or a subprocess), so
 `unshare -rn -- uv run --no-sync pytest -q` (after a `uv sync`) is the
-belt-and-braces check.
+belt-and-braces check; the **Tests** workflow runs the unit suite that way.
 
 Most `network` tests are read-only (no funds moved); they guard against THORChain
 API drift and stale hard-coded asset strings, and run in CI (the **Integration
