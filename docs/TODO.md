@@ -284,19 +284,35 @@ labels, not lookups.
   relax the floor slightly; and `cf_swap_rate_v2/v3` as a node-native quote
   source, which would drop the hosted service as a dependency.
 
-  **`status` is blind to an EVM vault swap until Chainflip witnesses it.**
-  Once witnessed there is no gap at all: `_print_chainflip_swap` asks
-  `/v2/swaps/{txid}` with the deposit's own transaction id, which is the key
-  the endpoint takes, so state, swap id, amounts, payout and refund all print
-  for an EVM source exactly as they do for Bitcoin. Two things are missing
-  *before* that. The pre-witness fallback reads the swap out of the deposit's
-  OP_RETURN, which a contract call does not have — so the window right after
-  broadcast, which is when a user runs `status`, says nothing. And
-  `_print_onchain_tx` is Esplora-only, so an EVM txid gets no transaction view
-  either and falls through to thornode's "not observed by ...", the misleading
-  answer that fallback exists to avoid. Both want the same missing piece: an
-  EVM transaction reader, and `verify.decode_evm_vault_call` already reads our
-  own calldata back once it has one.
+  **`status` reads an EVM vault swap before Chainflip witnesses it** (done
+  2026-12-22). An `0x` hash is looked up on ETH, ARB, AVAX and BSC in turn
+  (`EthAdapter.fetch_tx`: transaction plus receipt, read-only), printed as a
+  transaction view, and — on ETH/ARB — a Vault call is decoded with
+  `verify.decode_evm_vault_call` into what went in, the Vault check against
+  `cf_get_vault_addresses`, destination, floor and refund address. A
+  reverted call is reported as final rather than "not witnessed yet". All of
+  it is tested against the 2026-09-02 golden calldata only; no EVM vault swap
+  has been broadcast, so it has never read a real one. Left open:
+  - **A bare 64-hex EVM hash is not looked up on the EVM chains**, only an
+    `0x`-prefixed one. Thornode prints EVM inbound hashes without the
+    prefix, so a hash copied from there gets no transaction view. Trying the
+    EVM chains after an Esplora miss would fix it at the cost of four extra
+    round trips on every unknown bare hash (and stubbing them in every
+    existing `status` test).
+  - **The printed floor is not the guaranteed minimum**: it is `min_price`
+    times the gross deposit, labelled as such, and overstates the floor by
+    the flat ingress/egress fees the protocol compares it net of (the output
+    says the guaranteed minimum is lower). Exact would need the fees, which
+    are only known once witnessed.
+  - **A THORChain/Maya EVM deposit gets the transaction view (memo named)
+    but no pre-observation report** of its own: before thornode has seen
+    it, the fall-through's hedged "either not a swap inbound at all, or the
+    vaults have not seen it yet" still prints, although the memo already
+    says which. The memo is decoded (`evm_deposit_memo`); what is missing
+    is the specific wording and a check that the recipient is the
+    published router/vault.
+  - BASE would get the reader for free once it has an adapter in
+    `_EVM_ADAPTERS`.
 
   What is left on this path is **BASE**, now purely a missing adapter rather
   than a protocol block (see the halt entry below).

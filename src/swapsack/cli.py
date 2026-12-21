@@ -22,6 +22,7 @@ import functools
 import getpass
 import json
 import os
+import string
 import sys
 import time
 from collections.abc import Callable, Iterable
@@ -58,8 +59,9 @@ from swapsack.verify import DEFAULT_MAX_FEE, OP_RETURN_MAX_BYTES
 
 if TYPE_CHECKING:  # types only — the chain adapters stay lazily imported below
     from swapsack.chains.base import TxEntry, TxSummary
+    from swapsack.chains.eth import EvmTx
     from swapsack.pricefeed import PriceRef
-    from swapsack.verify import DecodedVaultSwap
+    from swapsack.verify import DecodedEvmVaultCall, DecodedVaultSwap
 
 # The finest base unit across all supported assets (CACAO's 1e10) — the
 # parse-time floor for --amount; the per-asset floor lives in _base_units.
@@ -4898,12 +4900,22 @@ def _status(args: argparse.Namespace, doc: dict[str, object] | None) -> int:
     # swap_backends()): CoW has no tx_status concept, only order_status above.
     from swapsack.backends import default_backends
 
-    # A bare 64-hex hash could be a BTC (or DASH/ZEC) txid; show what the tx
-    # itself did (inputs, outputs, change, fee) before, and independently of,
-    # the swap-observation view — that is the useful part for a plain send.
-    tx = _print_onchain_tx(args)
-    if doc is not None and tx is not None:
-        doc["onchain"] = _tx_summary_json(tx)
+    # Show what the tx itself did before, and independently of, the
+    # swap-observation view — that is the useful part for a plain send. A
+    # 0x-prefixed hash is an EVM one and can never be a Bitcoin txid, so it is
+    # read from the EVM chains instead of costing an Esplora round trip; a bare
+    # 64-hex hash could be a BTC (or DASH/ZEC) txid.
+    tx: TxSummary | None = None
+    evm_tx = None
+    evm_unasked: list[str] = []
+    if _is_evm_txid(args.txid):
+        evm_tx, evm_unasked = _print_onchain_evm_tx(args)
+        if doc is not None and evm_tx is not None:
+            doc["onchain"] = _evm_tx_json(evm_tx)
+    else:
+        tx = _print_onchain_tx(args)
+        if doc is not None and tx is not None:
+            doc["onchain"] = _tx_summary_json(tx)
 
     # Chainflip before the thornode backends, because a Chainflip vault swap is
     # invisible to them: thornode would answer "not observed", which reads as
@@ -4919,6 +4931,13 @@ def _status(args: argparse.Namespace, doc: dict[str, object] | None) -> int:
     if _print_unwitnessed_chainflip_swap(tx, asked=answered is not None):
         if doc is not None:
             doc.update(backend="chainflip", witnessed=False)
+        return 0
+    # An EVM vault swap has no OP_RETURN; the same intention is in the Vault
+    # call's own calldata.
+    extra = _print_unwitnessed_chainflip_evm_swap(evm_tx, asked=answered is not None)
+    if extra is not None:
+        if doc is not None:
+            doc.update(backend="chainflip", witnessed=False, **extra)
         return 0
     # `_print_unwitnessed_chainflip_swap` only reports a destination asset id
     # it can name — but "cannot report the payout" is not "not a swap inbound
@@ -5028,6 +5047,19 @@ def _status(args: argparse.Namespace, doc: dict[str, object] | None) -> int:
         print(
             f"could not ask {names}: no node answered, so whether it was "
             "observed is unknown. Try again later.",
+            file=sys.stderr,
+        )
+        return 1
+    if evm_tx is None and evm_unasked:
+        # Same footing as an unreachable thornode: a chain that could not be
+        # asked may be the one the transaction is on (a Chainflip vault call,
+        # which thornode never observes), so "not a swap inbound" would be a
+        # guess presented as an answer.
+        print(
+            f"not observed by {names}, and could not ask "
+            f"{'/'.join(evm_unasked)} about this hash: the EVM lookup was "
+            "incomplete, so whether it is a transaction there — a Chainflip "
+            "vault swap, say — is unknown. Try again later.",
             file=sys.stderr,
         )
         return 1
@@ -5438,6 +5470,338 @@ def _print_onchain_tx(args: argparse.Namespace) -> TxSummary | None:
     return tx
 
 
+# --- EVM transactions ----------------------------------------------------------
+
+
+def _is_evm_txid(value: str) -> bool:
+    """An EVM transaction hash as explorers and this wallet print it: 0x + 32 bytes.
+
+    The prefix is the signal, deliberately: a bare 64-hex hash is just as
+    likely a Bitcoin, Dash, Zcash or THORChain one, and asking four EVM nodes
+    about every one of those would make each `status` slower for nothing.
+    """
+    hex_part = value[2:]
+    return (
+        value[:2].lower() == "0x"
+        and len(hex_part) == 64
+        and all(c in string.hexdigits for c in hex_part)
+    )
+
+
+def _wei_amount(amount: int, symbol: str) -> str:
+    """Wei as whole coins, exactly: a fee of a few gwei must not round to 0."""
+    return f"{Decimal(amount).scaleb(-18):f} {symbol}"
+
+
+def _evm_tx_json(tx: EvmTx) -> dict[str, object]:
+    """An EVM tx as its chain reports it, for ``status --json``.
+
+    Calldata as hex; wei amounts (and gas) as decimal strings.
+    """
+    return {
+        "chain": tx.chain,
+        "txid": tx.txid,
+        "confirmed": tx.confirmed,
+        "block_number": tx.block_number,
+        "succeeded": tx.succeeded,
+        "from": tx.sender,
+        "to": tx.to,
+        "value": _json_int(tx.value),
+        "calldata": tx.calldata.hex(),
+        "gas_used": _json_int(tx.gas_used),
+        "fee": _json_int(tx.fee),
+    }
+
+
+def _json_int(value: int | None) -> str | None:
+    """An integer as a decimal string: wei exceed 2**53, which jq and JavaScript
+    hold as a double and would silently round."""
+    return None if value is None else str(value)
+
+
+def _evm_vault_call(tx: EvmTx | None) -> tuple[str, DecodedEvmVaultCall] | None:
+    """``(Chainflip chain, decoded call)`` if ``tx`` is a Vault call, else None.
+
+    Only on a chain Chainflip runs a Vault on: the same selector on Avalanche
+    or BSC calls nothing of Chainflip's. Shared by the on-chain label and the
+    pre-witness report, so the two cannot disagree about what a transaction
+    is — the lesson `_decode_chainflip_output` records for the Bitcoin side.
+    """
+    from swapsack.chainflip import EVM_VAULT_CHAINS, vault_chain
+    from swapsack.verify import decode_evm_vault_call
+
+    if tx is None:
+        return None
+    cf_chain = vault_chain(tx.native_asset)
+    if cf_chain not in EVM_VAULT_CHAINS:
+        return None
+    call = decode_evm_vault_call(tx.calldata)
+    return None if call is None else (cf_chain, call)
+
+
+def _evm_call_label(tx: EvmTx) -> str:
+    """Name what an EVM transaction's calldata asks for, from its bytes alone."""
+    from swapsack.chainflip import VAULT_SWAP_ASSETS_BY_ID
+    from swapsack.chains.eth import (
+        APPROVE_SELECTOR,
+        TRANSFER_SELECTOR,
+        evm_deposit_memo,
+    )
+
+    if not tx.calldata:
+        return "plain transfer, no calldata"
+    if (found := _evm_vault_call(tx)) is not None:
+        asset_id = found[1].destination_asset_id
+        asset = VAULT_SWAP_ASSETS_BY_ID.get(asset_id)
+        if asset is None:
+            return (
+                f"Chainflip vault swap, destination asset id {asset_id} "
+                "unrecognised here"
+            )
+        return f"Chainflip vault swap -> {asset}"
+    if (memo := evm_deposit_memo(tx.calldata)) is not None:
+        # Same vocabulary as a Bitcoin OP_RETURN: it is the same memo.
+        return _op_return_protocol(memo)
+    selector = tx.calldata[:4].hex()
+    if selector == TRANSFER_SELECTOR:
+        return "ERC-20 transfer"
+    if selector == APPROVE_SELECTOR:
+        return "ERC-20 approve"
+    return f"contract call, selector 0x{selector}"
+
+
+def _print_onchain_evm_tx(
+    args: argparse.Namespace,
+) -> tuple[EvmTx | None, list[str]]:
+    """Print what an EVM transaction did, if any EVM chain has it. Best-effort.
+
+    The EVM counterpart of :func:`_print_onchain_tx`. A hash does not say which
+    chain it is on, so each chain in :data:`_EVM_ADAPTERS` is asked in turn and
+    the first that knows it wins — hashes do not collide across chains in
+    practice. A node that cannot be asked is noted on stderr and skipped
+    rather than ending the search: the hash may well be on the next chain.
+
+    Returns ``(tx, unasked)``: the transaction, or ``None`` if no chain that
+    answered has it, and the chains that could not be asked. With no ``tx``,
+    a non-empty ``unasked`` means "unknown", not "no EVM chain has it".
+    """
+    found = None
+    unasked: list[str] = []
+    for chain, factory in _EVM_ADAPTERS.items():
+        try:
+            with factory(args) as adapter:
+                found = adapter.fetch_tx(args.txid)
+        except (*HTTP_ERRORS, RuntimeError, ValueError) as exc:
+            print(
+                f"note: could not ask {chain} about this hash ({exc})",
+                file=sys.stderr,
+            )
+            unasked.append(chain)
+            continue
+        if found is not None:
+            break
+    if found is None:
+        return None, unasked
+    tx = found
+
+    if not tx.confirmed:
+        where = "pending (in mempool)"
+    elif tx.succeeded is None:
+        where = f"confirmed in block {tx.block_number}, outcome not reported yet"
+    else:
+        outcome = "succeeded" if tx.succeeded else "REVERTED"
+        where = f"confirmed in block {tx.block_number}, {outcome}"
+    print(f"on-chain ({tx.chain}): {where}")
+    print(f"  from:  {tx.sender}")
+    print(f"  to:    {tx.to or '(contract creation)'}")
+    print(f"  value: {_wei_amount(tx.value, tx.native_symbol)}")
+    print(f"  call:  {_evm_call_label(tx)}")
+    if tx.fee is not None:
+        eur = _eur_suffix(
+            tx.fee / 10**18, tx.native_symbol, price_check=args.price_check
+        )
+        print(f"  fee:   {_wei_amount(tx.fee, tx.native_symbol)}{eur}")
+    if tx.succeeded is False:
+        print("  note: the transaction REVERTED — nothing moved; only the fee was paid")
+    return tx, unasked
+
+
+def _chainflip_evm_vaults(cf_chain: str) -> frozenset[str]:
+    """The Vault contract Chainflip publishes for ``cf_chain``, or an empty set.
+
+    Best-effort for the same reason as :func:`_chainflip_vaults`: it only
+    confirms who was called, so losing the node costs the confirmation, not
+    the answer.
+    """
+    from swapsack.chainflip import ChainflipError, ChainflipRpc, evm_vault_addresses
+
+    try:
+        with ChainflipRpc() as rpc:
+            return evm_vault_addresses(rpc, cf_chain)
+    except (*HTTP_ERRORS, ChainflipError, ValueError):
+        return frozenset()
+
+
+def _vault_swap_destination(dest_chain: str, raw: bytes) -> str:
+    """A vault call's encoded destination, back as the address it was made from.
+
+    Bitcoin's is the address string's own ASCII; an EVM one is 20 raw bytes
+    (see :func:`swapsack.chainflip.destination_bytes`, the forward direction).
+    Anything else is shown as hex rather than guessed at.
+    """
+    from swapsack.evm import to_checksum_address
+
+    if dest_chain == "Bitcoin" and all(0x21 <= b < 0x7F for b in raw):
+        return raw.decode("ascii")
+    if dest_chain != "Bitcoin" and len(raw) == 20:
+        return to_checksum_address(raw)
+    return f"0x{raw.hex()}"
+
+
+def _chainflip_source_asset(cf_chain: str, tx: EvmTx, call: DecodedEvmVaultCall) -> str:
+    """The wallet asset a vault call spends: the chain's coin, or a known token."""
+    from swapsack.chainflip import CHAINFLIP_ASSETS, vault_chain
+
+    if not call.source_token:
+        return tx.native_asset
+    for asset in CHAINFLIP_ASSETS:
+        if (
+            vault_chain(asset) == cf_chain
+            and asset.partition("-")[2].lower() == call.source_token
+        ):
+            return asset
+    return ""
+
+
+def _print_unwitnessed_chainflip_evm_swap(
+    tx: EvmTx | None, *, asked: bool = True
+) -> dict[str, object] | None:
+    """Read a vault swap out of an EVM Vault call; extra ``--json`` fields, or None.
+
+    The EVM counterpart of :func:`_print_unwitnessed_chainflip_swap`: in the
+    window between broadcast and witnessing, ``/v2/swaps/<txid>`` 404s and the
+    thornode fall-through would call the deposit "not a swap inbound at all".
+    The call's calldata carries the whole intention, and
+    ``verify.decode_evm_vault_call`` already reads it — it is what the gate
+    used on the way out.
+
+    Differs from the Bitcoin reader in three ways, each forced by the chain:
+
+    * **A revert is final.** An EVM call can mine and fail, moving nothing;
+      Chainflip will never witness it and there is nothing to refund. That is
+      said outright rather than "not witnessed yet — re-run later".
+    * **The floor is a price, not an amount.** ``min_price`` is shown times
+      the whole deposit, labelled as that product; the protocol compares it net
+      of its flat ingress/egress fees (:func:`swapsack.chainflip.min_price`),
+      so the guaranteed minimum is lower, and the output says so.
+    * **The Vault does not rotate.** Each chain has one published contract, so
+      a call to anything else is a warning that names the right one.
+
+    Unlike the Bitcoin reader, a destination asset id with no table entry is
+    handled here too (still Chainflip-labelled, payout unknown) — there is no
+    separate fall-through for the EVM side to get wrong.
+    """
+    from swapsack.chainflip import (
+        CHAINFLIP_ASSETS,
+        PRICE_FRACTIONAL_BITS,
+        VAULT_SWAP_ASSETS_BY_ID,
+    )
+    from swapsack.evm import to_checksum_address
+    from swapsack.verify import decode_evm_vault_parameters
+
+    found = _evm_vault_call(tx)
+    if found is None:
+        return None
+    cf_chain, call = found
+    assert tx is not None  # _evm_vault_call answered, so there is a tx
+
+    extra: dict[str, object] = {"asset_id": call.destination_asset_id}
+    print("backend: chainflip — vault swap, read from the Vault call itself")
+    if tx.succeeded is False:
+        extra["reverted"] = True
+        print(f"  state: REVERTED in block {tx.block_number} — no swap")
+        print(
+            "  note: the Vault call reverted, so the Vault never received the "
+            "deposit: Chainflip will never witness it and there is nothing to "
+            "refund. Only the network fee was spent.",
+            file=sys.stderr,
+        )
+        return extra
+
+    source = _chainflip_source_asset(cf_chain, tx, call)
+    amount = call.source_amount if call.source_token else tx.value
+    if source:
+        src_chain, src_asset, _ = CHAINFLIP_ASSETS[source]
+        deposited = _swap_amount(amount, src_chain, src_asset)
+    else:
+        deposited = f"{amount} base units of token {call.source_token}"
+    vaults = _chainflip_evm_vaults(cf_chain)
+    known_vault = tx.to in vaults
+    tag = " (published protocol Vault)" if known_vault else ""
+    print(f"  in:  {deposited} -> {tx.to}{tag}")
+    if vaults and not known_vault:
+        print(
+            f"  WARNING: this calls {tx.to}, not the Vault contract Chainflip "
+            f"publishes for {cf_chain} ({', '.join(sorted(vaults))}). Chainflip "
+            "only witnesses calls into its own Vault; if this stays unresolved, "
+            "check scan.chainflip.io."
+        )
+
+    dest_asset = VAULT_SWAP_ASSETS_BY_ID.get(call.destination_asset_id)
+    if dest_asset is None:
+        print(
+            f"  state: payout unknown (destination asset id "
+            f"{call.destination_asset_id})"
+        )
+        print(
+            f"// this is a Chainflip Vault call, but its destination asset id "
+            f"{call.destination_asset_id} is not one this wallet has a table "
+            "for, so the payout cannot be reported here. Track it at "
+            "scan.chainflip.io.",
+            file=sys.stderr,
+        )
+        return extra
+    dest_chain, dest_cf_asset, _ = CHAINFLIP_ASSETS[dest_asset]
+    destination = _vault_swap_destination(dest_chain, call.destination)
+    params = decode_evm_vault_parameters(call.parameters)
+    if params is None:
+        print(f"  out: {dest_asset} -> {destination} (floor not decodable here)")
+    else:
+        # Rounded up, like the floor itself (chainflip.min_price): the price
+        # was computed from this output, so ceil gives the output back.
+        # Not a guaranteed minimum: the price was set as (floor + egress fee)
+        # over (deposit - ingress fee), so applied to the gross deposit it
+        # overstates what is sure to land. Say what the number is.
+        product = -(-(params.min_price * amount) >> PRICE_FRACTIONAL_BITS)
+        shown = _swap_amount(product, dest_chain, dest_cf_asset)
+        print(f"  out: {dest_asset} -> {destination}")
+        print(
+            f"  floor: min price × deposit ≈ {shown} (Chainflip's flat fees "
+            "come off this; the guaranteed minimum is lower)"
+        )
+        print(f"  refund: {to_checksum_address(params.refund_address)}")
+    if not asked:
+        why = (
+            "Chainflip could not be reached, so whether it has witnessed this "
+            "deposit — or already paid it out — is unknown here."
+        )
+    elif not tx.confirmed:
+        why = "Chainflip has not witnessed this deposit yet — it is still pending."
+    else:
+        why = (
+            f"Chainflip has not witnessed this deposit yet — it confirmed in "
+            f"block {tx.block_number}, so that should be soon."
+        )
+    print(
+        f"  note: {why} The floor line is the encoded minimum price times the "
+        "whole deposit; the protocol applies that price net of its flat "
+        "ingress and egress fees, so the guaranteed minimum payout is lower "
+        "than that number. Re-run this once Chainflip has its own view.",
+        file=sys.stderr,
+    )
+    return extra
+
+
 # --- parser -----------------------------------------------------------------
 
 
@@ -5698,6 +6062,14 @@ def _add_unconfirmed_arg(sub: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_evm_rpc_args(sub: argparse.ArgumentParser) -> None:
+    """One JSON-RPC override per EVM chain in :data:`_EVM_ADAPTERS`."""
+    sub.add_argument("--eth-rpc", help="Ethereum JSON-RPC URL ($SWAPSACK_ETH_RPC)")
+    sub.add_argument("--arb-rpc", help="Arbitrum JSON-RPC URL ($SWAPSACK_ARB_RPC)")
+    sub.add_argument("--avax-rpc", help="Avalanche JSON-RPC URL ($SWAPSACK_AVAX_RPC)")
+    sub.add_argument("--bsc-rpc", help="BSC JSON-RPC URL ($SWAPSACK_BSC_RPC)")
+
+
 def _add_broadcast_args(sub: argparse.ArgumentParser) -> None:
     sub.add_argument("--key", help="keystore HD key label (default: first)")
     sub.add_argument("--confirm", action="store_true", help="actually broadcast")
@@ -5706,10 +6078,7 @@ def _add_broadcast_args(sub: argparse.ArgumentParser) -> None:
     )
     sub.add_argument("--max-fee", type=int, help=MAX_FEE_HELP)
     sub.add_argument("--ada-api", help="Cardano Koios API URL ($SWAPSACK_ADA_API)")
-    sub.add_argument("--eth-rpc", help="Ethereum JSON-RPC URL ($SWAPSACK_ETH_RPC)")
-    sub.add_argument("--arb-rpc", help="Arbitrum JSON-RPC URL ($SWAPSACK_ARB_RPC)")
-    sub.add_argument("--avax-rpc", help="Avalanche JSON-RPC URL ($SWAPSACK_AVAX_RPC)")
-    sub.add_argument("--bsc-rpc", help="BSC JSON-RPC URL ($SWAPSACK_BSC_RPC)")
+    _add_evm_rpc_args(sub)
     sub.add_argument("--eth-gas", type=int, default=60000, help="ETH gas limit")
     sub.add_argument(
         "--fee-blocks",
@@ -6161,6 +6530,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the protocol's own status body instead of a short summary",
     )
+    _add_evm_rpc_args(s)
     _add_price_check_args(s)
     s.set_defaults(func=cmd_status)
 

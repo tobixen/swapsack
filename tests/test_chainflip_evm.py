@@ -1276,3 +1276,469 @@ def test_the_native_sweep_reserves_enough_gas_for_a_vault_swap():
     # A backend that cannot run a vault swap keeps the deposit budget, so a
     # THORChain sweep goes on leaving no more behind than it used to.
     assert _evm_sweep_gas("thorchain") == DEFAULT_GAS
+
+
+# --- status: reading an EVM deposit before Chainflip witnesses it -----------
+#
+# `/v2/swaps/<txid>` only knows a deposit once Chainflip has witnessed it, so
+# in the window right after broadcast — exactly when a user runs `status` —
+# it 404s. For a Bitcoin deposit `status` then reads the swap out of the
+# OP_RETURN; an EVM vault swap has none, so until there was an EVM transaction
+# reader `status` fell through to thornode's "not observed ... not a swap
+# inbound at all", which is false for a vault call. These drive the whole
+# `status` command with every chain answering from canned JSON-RPC bodies.
+
+EVM_TXID = "0x" + "c4" * 32
+SENDER = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+CHAIN_ID_HEX = {"ETH": "0x1", "ARB": "0xa4b1", "AVAX": "0xa86a", "BSC": "0x38"}
+NOT_OBSERVED = {"stages": {"inbound_observed": {"started": False, "completed": False}}}
+
+
+def _evm_tx_body(chain, *, to, calldata, value=0, block="0x1406f40"):
+    return {
+        "hash": EVM_TXID,
+        "blockNumber": block,
+        "from": SENDER,
+        "to": to,
+        "value": hex(value),
+        "input": "0x" + calldata.hex(),
+        "nonce": "0x7",
+        "chainId": CHAIN_ID_HEX[chain],
+    }
+
+
+class _Thornode:
+    """A thornode backend that has never seen the hash."""
+
+    def __init__(self, name):
+        self.name = name
+        self.client = self
+        self.asked = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def tx_status(self, txid):
+        self.asked.append(txid)
+        return NOT_OBSERVED
+
+    def native_tx(self, txid):
+        return None
+
+
+class _Chainflip:
+    def __init__(self, status=None, error=None):
+        self.status, self.error = status, error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def swap_status(self, txid):
+        if self.error is not None:
+            raise self.error
+        return self.status
+
+
+def _stub_evm_status(  # noqa: PLR0913
+    monkeypatch,
+    *,
+    chain="ETH",
+    body=None,
+    receipt_status="0x1",
+    vaults=None,
+    chainflip=None,
+    dead=(),
+):
+    """`status` with ``body`` mined on ``chain`` and every other chain empty.
+
+    Returns ``(asked, thornode)``: the chains asked in order, and the thornode
+    stub, so a test can tell whether the fall-through was reached.
+    """
+    import swapsack.cli as cli
+    from swapsack.chains.arb import ArbAdapter
+    from swapsack.chains.avax import AvaxAdapter
+    from swapsack.chains.bsc import BscAdapter
+
+    asked = []
+    classes = {
+        "ETH": EthAdapter,
+        "ARB": ArbAdapter,
+        "AVAX": AvaxAdapter,
+        "BSC": BscAdapter,
+    }
+
+    def factory(name):
+        def make(args, passphrase=""):
+            adapter = classes[name]()
+
+            def fake_rpc(method, params, **kwargs):
+                if method == "eth_getTransactionByHash":
+                    asked.append(name)
+                if name in dead:
+                    import niquests
+
+                    raise niquests.exceptions.ConnectionError(f"{name} node gone")
+                if name != chain or body is None:
+                    return None
+                if method == "eth_getTransactionByHash":
+                    return body
+                assert method == "eth_getTransactionReceipt"
+                return {
+                    "status": receipt_status,
+                    "gasUsed": "0x7dd4",
+                    "effectiveGasPrice": "0x3b9aca00",
+                }
+
+            adapter._rpc = fake_rpc
+            return adapter
+
+        return make
+
+    monkeypatch.setattr(cli, "_EVM_ADAPTERS", {n: factory(n) for n in classes})
+
+    def no_esplora(args, passphrase=""):
+        raise AssertionError("an 0x hash is not a Bitcoin txid: Esplora was asked")
+
+    monkeypatch.setattr(cli, "_btc_adapter", no_esplora)
+    monkeypatch.setattr(
+        cli,
+        "_chainflip_evm_vaults",
+        lambda cf_chain: (
+            vaults
+            if vaults is not None
+            else frozenset({{"Ethereum": ETH_VAULT, "Arbitrum": ARB_VAULT}[cf_chain]})
+        ),
+    )
+    monkeypatch.setattr(
+        cli, "_chainflip_client", lambda args: chainflip or _Chainflip(None)
+    )
+    thornode = _Thornode("thorchain")
+    monkeypatch.setattr("swapsack.backends.default_backends", lambda: [thornode])
+    return asked, thornode
+
+
+def _status(argv):
+    import swapsack.cli as cli
+    from swapsack.cli import build_parser
+
+    args = build_parser().parse_args(["status", *argv, "--no-price-check"])
+    return cli.cmd_status(args)
+
+
+def test_status_reads_an_unwitnessed_evm_vault_swap_out_of_its_calldata(
+    monkeypatch, capsys
+):
+    body = _evm_tx_body(
+        "ETH", to=ETH_VAULT, calldata=NATIVE_CALLDATA, value=NATIVE_VALUE, block=None
+    )
+    _, thornode = _stub_evm_status(monkeypatch, body=body)
+    assert _status([EVM_TXID]) == 0
+    captured = capsys.readouterr()
+    out, combined = captured.out, captured.out + captured.err
+
+    # The transaction view itself, which an EVM hash never got before.
+    assert "on-chain (ETH): pending" in out
+    assert "Chainflip vault swap -> BTC.BTC" in out
+    # The pre-witness report: what went in, to which Vault, and what it asks for.
+    assert "chainflip" in out.lower()
+    assert "1.000000000000000000 ETH" in out
+    assert "published protocol Vault" in out
+    assert BTC_DEST in out
+    # 0.03 BTC per ETH on a 1 ETH deposit — rounded up, as the floor is.
+    assert "0.03000000 BTC" in out
+    assert REFUND.lower() in out.lower()
+    assert "Chainflip has not witnessed this deposit yet" in combined
+    assert "still pending" in combined
+    # And above all, not the answer that sent the user looking for a lost swap.
+    assert "not observed" not in combined.lower()
+    assert "not a swap inbound" not in combined.lower()
+    assert thornode.asked == []
+
+
+def test_status_does_not_call_the_price_times_deposit_a_guaranteed_minimum(
+    monkeypatch, capsys
+):
+    """The encoded price is (floor + egress fee) / (deposit - ingress fee), so
+    price x gross deposit overstates what is guaranteed to land. Say what the
+    number is and which way it errs, not "at least"."""
+    body = _evm_tx_body(
+        "ETH", to=ETH_VAULT, calldata=NATIVE_CALLDATA, value=NATIVE_VALUE
+    )
+    _stub_evm_status(monkeypatch, body=body)
+    assert _status([EVM_TXID]) == 0
+    captured = capsys.readouterr()
+    out, combined = captured.out, captured.out + captured.err
+    assert "at least" not in combined
+    assert "min price × deposit ≈ 0.03000000 BTC" in out
+    assert "the guaranteed minimum is lower" in out
+    assert "guaranteed minimum payout is lower" in captured.err
+
+
+def test_status_finds_the_evm_chain_a_vault_swap_was_made_on(monkeypatch, capsys):
+    """A hash does not say which chain it is on: ask each until one knows it."""
+    body = _evm_tx_body(
+        "ARB", to=ARB_VAULT, calldata=NATIVE_CALLDATA, value=NATIVE_VALUE
+    )
+    asked, _ = _stub_evm_status(monkeypatch, chain="ARB", body=body)
+    assert _status([EVM_TXID]) == 0
+    out = capsys.readouterr().out
+    assert asked == ["ETH", "ARB"], "stop at the first chain that knows the hash"
+    assert "on-chain (ARB): confirmed in block" in out
+    assert "published protocol Vault" in out
+    assert "1.000000000000000000 ETH" in out
+
+
+def test_status_reads_a_token_vault_swap(monkeypatch, capsys):
+    body = _evm_tx_body("ETH", to=ETH_VAULT, calldata=TOKEN_CALLDATA)
+    _stub_evm_status(monkeypatch, body=body)
+    assert _status([EVM_TXID]) == 0
+    captured = capsys.readouterr()
+    out = captured.out
+    assert "1000.000000 USDC" in out
+    # 0.1 ETH (on Arbitrum) for 1000 USDC, to the checksummed EVM destination.
+    from swapsack.evm import to_checksum_address
+
+    assert "0.100000000000000000 ETH" in out
+    assert to_checksum_address(EVM_DEST) in out
+    assert "it confirmed in block" in captured.err
+
+
+def test_status_says_a_reverted_vault_call_will_never_be_witnessed(monkeypatch, capsys):
+    """A revert mines and costs gas but moves nothing: "not witnessed yet —
+    re-run later" would have the user waiting for a swap that cannot come."""
+    body = _evm_tx_body("ETH", to=ETH_VAULT, calldata=NATIVE_CALLDATA, value=1)
+    _, thornode = _stub_evm_status(monkeypatch, body=body, receipt_status="0x0")
+    assert _status([EVM_TXID]) == 0
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "REVERTED" in captured.out
+    assert "never witness" in combined
+    assert "not witnessed this deposit yet" not in combined
+    assert "not observed" not in combined.lower()
+    assert thornode.asked == []
+
+
+def test_status_warns_when_a_vault_call_goes_to_an_unpublished_contract(
+    monkeypatch, capsys
+):
+    stranger = "0x" + "77" * 20
+    body = _evm_tx_body("ETH", to=stranger, calldata=NATIVE_CALLDATA, value=1)
+    _stub_evm_status(monkeypatch, body=body)
+    assert _status([EVM_TXID]) == 0
+    out = capsys.readouterr().out
+    assert "WARNING" in out
+    assert ETH_VAULT in out
+    assert "published protocol Vault" not in out
+
+
+def test_status_still_reads_the_call_when_the_vault_list_is_unreachable(
+    monkeypatch, capsys
+):
+    body = _evm_tx_body("ETH", to=ETH_VAULT, calldata=NATIVE_CALLDATA, value=1)
+    _stub_evm_status(monkeypatch, body=body, vaults=frozenset())
+    assert _status([EVM_TXID]) == 0
+    out = capsys.readouterr().out
+    assert BTC_DEST in out
+    # Neither a confirmation nor an accusation: the vault was simply not checked.
+    assert "WARNING" not in out
+    assert "published protocol Vault" not in out
+
+
+def test_status_does_not_say_unwitnessed_when_chainflip_was_unreachable(
+    monkeypatch, capsys
+):
+    import niquests
+
+    body = _evm_tx_body("ETH", to=ETH_VAULT, calldata=NATIVE_CALLDATA, value=1)
+    dead = _Chainflip(error=niquests.exceptions.ConnectionError("gone"))
+    _stub_evm_status(monkeypatch, body=body, chainflip=dead)
+    assert _status([EVM_TXID]) == 0
+    combined = "".join(capsys.readouterr())
+    assert "could not be reached" in combined
+    assert "not witnessed this deposit yet" not in combined
+
+
+def test_status_prefers_chainflips_own_view_once_it_has_one(monkeypatch, capsys):
+    from swapsack.chainflip import parse_swap_status
+
+    witnessed = parse_swap_status(
+        {
+            "state": "COMPLETED",
+            "swapId": "4242",
+            "srcChain": "Ethereum",
+            "srcAsset": "ETH",
+            "destChain": "Bitcoin",
+            "destAsset": "BTC",
+            "destAddress": BTC_DEST,
+            "deposit": {"amount": str(10**18)},
+            "swapEgress": {"amount": "3100000", "txRef": "ab" * 32},
+        }
+    )
+    body = _evm_tx_body("ETH", to=ETH_VAULT, calldata=NATIVE_CALLDATA, value=1)
+    _stub_evm_status(monkeypatch, body=body, chainflip=_Chainflip(witnessed))
+    assert _status([EVM_TXID]) == 0
+    out = capsys.readouterr().out
+    assert "swap 4242" in out
+    assert "on-chain (ETH)" in out  # the transaction view still comes first
+    assert "vault swap, read from" not in out
+
+
+def test_status_json_is_one_document_for_an_unwitnessed_evm_vault_swap(
+    monkeypatch, capsys
+):
+    import json
+
+    body = _evm_tx_body(
+        "ARB", to=ARB_VAULT, calldata=NATIVE_CALLDATA, value=NATIVE_VALUE, block=None
+    )
+    _stub_evm_status(monkeypatch, chain="ARB", body=body)
+    assert _status([EVM_TXID, "--json"]) == 0
+    captured = capsys.readouterr()
+    doc = json.loads(captured.out)
+    assert doc["backend"] == "chainflip"
+    assert doc["witnessed"] is False
+    assert doc["onchain"]["chain"] == "ARB"
+    assert doc["onchain"]["confirmed"] is False
+    assert doc["onchain"]["succeeded"] is None
+    # Wei as a decimal string: 1e18-scale integers exceed 2**53, and jq or a
+    # JavaScript reader would round a JSON number.
+    assert doc["onchain"]["value"] == str(NATIVE_VALUE)
+    assert doc["onchain"]["fee"] is None  # pending: no fee yet
+    assert doc["onchain"]["gas_used"] is None
+    assert doc["onchain"]["to"] == ARB_VAULT
+    # Calldata as hex: it is binary and must survive the round trip.
+    assert bytes.fromhex(doc["onchain"]["calldata"]) == NATIVE_CALLDATA
+    assert BTC_DEST in captured.err
+
+    # Once mined, the fee and gas are strings too.
+    body = _evm_tx_body(
+        "ARB", to=ARB_VAULT, calldata=NATIVE_CALLDATA, value=NATIVE_VALUE
+    )
+    _stub_evm_status(monkeypatch, chain="ARB", body=body)
+    assert _status([EVM_TXID, "--json"]) == 0
+    onchain = json.loads(capsys.readouterr().out)["onchain"]
+    assert onchain["value"] == str(NATIVE_VALUE)
+    assert onchain["fee"] == str(32212 * 10**9)
+    assert onchain["gas_used"] == "32212"
+
+
+def test_status_names_chainflip_for_a_destination_asset_id_it_cannot_name(
+    monkeypatch, capsys
+):
+    calldata = bytearray(NATIVE_CALLDATA)
+    assert calldata[4 + 3 * 32 - 1] == VAULT_SWAP_ASSET_IDS[BTC]
+    calldata[4 + 3 * 32 - 1] = 99
+    body = _evm_tx_body("ETH", to=ETH_VAULT, calldata=bytes(calldata), value=1)
+    _, thornode = _stub_evm_status(monkeypatch, body=body)
+    assert _status([EVM_TXID]) == 0
+    combined = "".join(capsys.readouterr())
+    assert "destination asset id 99" in combined
+    assert "scan.chainflip.io" in combined
+    assert "not a swap inbound" not in combined
+    assert thornode.asked == []
+
+
+def test_status_falls_through_to_thornode_for_an_evm_hash_nobody_has(
+    monkeypatch, capsys
+):
+    asked, thornode = _stub_evm_status(monkeypatch, body=None)
+    assert _status([EVM_TXID]) == 0
+    captured = capsys.readouterr()
+    assert asked == ["ETH", "ARB", "AVAX", "BSC"]
+    assert "on-chain" not in captured.out
+    assert thornode.asked == [EVM_TXID]
+    assert "not observed by thorchain" in captured.out
+
+
+def test_status_rides_past_a_dead_evm_node(monkeypatch, capsys):
+    body = _evm_tx_body("ARB", to=ARB_VAULT, calldata=NATIVE_CALLDATA, value=1)
+    asked, _ = _stub_evm_status(monkeypatch, chain="ARB", body=body, dead=("ETH",))
+    assert _status([EVM_TXID]) == 0
+    captured = capsys.readouterr()
+    assert asked == ["ETH", "ARB"]
+    assert "could not ask ETH" in captured.err
+    assert "on-chain (ARB)" in captured.out
+
+
+def test_status_says_the_evm_lookup_was_incomplete_when_a_chain_was_dead(
+    monkeypatch, capsys
+):
+    """ETH's node is down and the vault call is on ETH: no chain answered with
+    the tx, but "no chain has it" is not what happened. Like an unreachable
+    thornode, that is an unknown, not a "not a swap inbound" verdict."""
+    body = _evm_tx_body("ETH", to=ETH_VAULT, calldata=NATIVE_CALLDATA, value=1)
+    asked, _ = _stub_evm_status(monkeypatch, chain="ETH", body=body, dead=("ETH",))
+    assert _status([EVM_TXID]) == 1
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert asked == ["ETH", "ARB", "AVAX", "BSC"]
+    assert "EVM lookup was incomplete" in captured.err
+    assert "could not ask ETH" in captured.err
+    assert "not a swap inbound" not in combined
+    # --json: like the unreachable-thornode path, no document claims an answer.
+    _stub_evm_status(monkeypatch, chain="ETH", body=body, dead=("ETH",))
+    assert _status([EVM_TXID, "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "EVM lookup was incomplete" in captured.err
+
+
+def test_status_shows_a_plain_evm_transfer_and_still_asks_thornode(monkeypatch, capsys):
+    """Not a vault call: the transaction view, then the usual fall-through —
+    a plain send really is "not a swap inbound", so that sentence is true here."""
+    body = _evm_tx_body("BSC", to="0x" + "12" * 20, calldata=b"", value=5 * 10**17)
+    _, thornode = _stub_evm_status(monkeypatch, chain="BSC", body=body)
+    assert _status([EVM_TXID]) == 0
+    out = capsys.readouterr().out
+    assert "on-chain (BSC): confirmed in block 21000000, succeeded" in out
+    assert "0.500000000000000000 BNB" in out
+    assert "plain transfer" in out
+    assert "0.000032212000000000 BNB" in out  # 32212 gas at 1 gwei
+    assert thornode.asked == [EVM_TXID]
+
+
+def test_status_names_a_thorchain_memo_in_evm_calldata(monkeypatch, capsys):
+    from swapsack.chains.eth import encode_deposit
+
+    memo = "=:BTC.BTC:bc1qexampledest:123"
+    router = "0x" + "d3" * 20
+    data = encode_deposit("0x" + "85" * 20, "0x" + "a0" * 20, 5, memo, 1_900_000_000)
+    body = _evm_tx_body("AVAX", to=router, calldata=bytes.fromhex(data[2:]))
+    _stub_evm_status(monkeypatch, chain="AVAX", body=body)
+    assert _status([EVM_TXID]) == 0
+    out = capsys.readouterr().out
+    assert f"THORChain/Maya memo {memo!r}" in out
+    # A native deposit carries the same memo as the bare calldata.
+    body = _evm_tx_body("AVAX", to=router, calldata=memo.encode(), value=1)
+    _stub_evm_status(monkeypatch, chain="AVAX", body=body)
+    assert _status([EVM_TXID]) == 0
+    assert f"THORChain/Maya memo {memo!r}" in capsys.readouterr().out
+
+
+def test_status_takes_the_evm_rpc_overrides():
+    from swapsack.cli import build_parser
+
+    args = build_parser().parse_args(
+        [
+            "status",
+            EVM_TXID,
+            "--eth-rpc",
+            "https://eth.invalid",
+            "--arb-rpc",
+            "https://arb.invalid",
+            "--avax-rpc",
+            "https://avax.invalid",
+            "--bsc-rpc",
+            "https://bsc.invalid",
+        ]
+    )
+    assert (args.eth_rpc, args.bsc_rpc) == (
+        "https://eth.invalid",
+        "https://bsc.invalid",
+    )

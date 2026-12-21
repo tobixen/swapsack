@@ -15,8 +15,9 @@ automatically from git tags (PEP 440 / SemVer).
   came out or was refunded, with the payout tx. A script that parsed the
   old output must add `--json`, which prints one JSON document: the
   `backend` that answered and the protocol's body (`status`, `order`,
-  `swap` or `native_tx`), plus, for a BTC txid, the
-  transaction's inputs, outputs and fee under `onchain`, with every
+  `swap` or `native_tx`), plus, for a BTC or EVM txid, what the
+  transaction did on-chain under `onchain` (EVM wei amounts as decimal
+  strings, which jq does not round), with every
   human-readable line on stderr. When
   no node could be asked, `status` now says so and exits 1 instead of
   calling the hash "not observed".
@@ -39,6 +40,21 @@ automatically from git tags (PEP 440 / SemVer).
   all agree within 2%; `--accept-one-source` makes do with one, at a terminal
   only. `--margin 2%` asks for or sends 2% more; `--my-margin 2%` asks for
   2% more or sends 2% less. `--margin -2%` works.
+- **`status <0x…>` shows what an EVM transaction did.** For an Ethereum,
+  Arbitrum, Avalanche or BSC hash, `status` now finds the chain it is on and
+  prints whether it is pending, succeeded or reverted, the sender, the address
+  called, the native coin sent with it, the fee, and what the call was: a
+  Chainflip vault swap, a THORChain/Maya deposit with its memo, a token
+  transfer or approval, or a plain transfer. A token call is named, not
+  decoded: for an ERC-20 transfer or approve, or a router deposit, the address
+  shown is the contract and the amount is the native value (usually zero), not
+  the token's recipient or amount. A reverted transaction is called out, since
+  it moved nothing but still cost its fee. `--eth-rpc`, `--arb-rpc`,
+  `--avax-rpc` and `--bsc-rpc` choose the nodes asked; if one cannot be asked
+  and no other chain has the hash, `status` says the lookup was incomplete and
+  exits 1. Only the `0x` form is looked up on the EVM chains; a hash copied
+  without it is treated as before.
+
 - **`balance --lp-yield`: what each liquidity position earned.** After the
   sheet, one block per THORChain/Maya position lists its adds and withdraws,
   the fee yield in the pool's asset net of price moves, its value now, and the
@@ -142,10 +158,13 @@ automatically from git tags (PEP 440 / SemVer).
   minimum amount, computed on the strict side — a swap that drifts is more
   likely to refund than to underpay.
 
-  One limit to know: `status` cannot tell you anything about one of these
-  swaps until Chainflip has witnessed the deposit — the window right after you
-  broadcast, which is when you are most likely to ask. After that it reports
-  the swap in full, as it does for Bitcoin.
+  `status` reports one of these swaps in full once Chainflip has witnessed
+  it, as it does for Bitcoin. In the window right after you broadcast, before
+  it has, `status` reads the swap out of the Vault call itself: what went in,
+  whether it called the Vault the protocol publishes, the destination, the
+  encoded minimum price applied to the deposit (Chainflip's flat fees come off
+  that, so the guaranteed minimum is lower) and the refund address — or, if
+  the call reverted, that nothing was deposited and no swap will follow.
 
   Not yet proven with real money: no EVM vault swap has been broadcast.
 
