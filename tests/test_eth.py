@@ -733,3 +733,214 @@ def test_approvals_sign_with_shared_adapter_sign():
     raws = EthAdapter().sign(_approvals(current_allowance=5).built)
     assert len(raws) == 2
     assert all(raw.startswith("0x02") for raw in raws)
+
+
+# --- reading a transaction back (`status` on an EVM hash) -------------------
+#
+# `status` used to be Esplora-only, so an EVM hash got no transaction view and
+# fell through to thornode's "not observed", which for a Chainflip vault call
+# is false. `fetch_tx` is the read half that was missing: what the chain says a
+# transaction did, from its hash alone, with no keystore. The bodies below have
+# the shape publicnode's JSON-RPC answers with (fields trimmed to the ones
+# read); the hash is synthetic.
+
+TXID = "0x" + "5e" * 32
+SENDER = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+TO = "0xf5e10380213880111522dd0efd3dbb45b9f62bcc"
+
+
+def _rpc_tx(*, block="0x1406f40", chain_id="0x1", value="0xde0b6b3a7640000"):
+    return {
+        "hash": TXID,
+        "blockNumber": block,
+        "from": SENDER,
+        "to": TO,
+        "value": value,
+        "input": "0xdd687345",
+        "nonce": "0x7",
+        "gas": "0x1d4c0",
+        "chainId": chain_id,
+        "type": "0x2",
+    }
+
+
+def _rpc_receipt(status="0x1"):
+    return {
+        "transactionHash": TXID,
+        "status": status,
+        "gasUsed": "0x7dd4",  # 32212, the measured xSwapNative cost
+        "effectiveGasPrice": "0x3b9aca00",  # 1 gwei
+    }
+
+
+def _fake_chain(monkeypatch, adapter, answers):
+    """Patch ``adapter._rpc`` with canned answers; returns the methods asked."""
+    asked = []
+
+    def fake_rpc(method, params, **kwargs):
+        asked.append(method)
+        assert params == [TXID], "the hash must be passed through verbatim"
+        # Both lookups are reads: each must take the retrying path, the
+        # receipt as much as the transaction.
+        assert kwargs == {"query": True}, f"{method} not asked as a query"
+        return answers[method]
+
+    monkeypatch.setattr(adapter, "_rpc", fake_rpc)
+    return asked
+
+
+def test_fetch_tx_answers_none_for_a_hash_this_chain_never_saw(monkeypatch):
+    adapter = EthAdapter()
+    asked = _fake_chain(monkeypatch, adapter, {"eth_getTransactionByHash": None})
+    assert adapter.fetch_tx(TXID) is None
+    # No receipt asked for a transaction that does not exist.
+    assert asked == ["eth_getTransactionByHash"]
+
+
+def test_fetch_tx_reads_a_pending_transaction_without_its_receipt(monkeypatch):
+    adapter = EthAdapter()
+    asked = _fake_chain(
+        monkeypatch, adapter, {"eth_getTransactionByHash": _rpc_tx(block=None)}
+    )
+    tx = adapter.fetch_tx(TXID)
+    assert asked == ["eth_getTransactionByHash"]
+    assert tx.confirmed is False
+    assert tx.block_number is None
+    # Pending: nothing is known about the outcome, and no fee is charged yet.
+    assert tx.succeeded is None
+    assert tx.fee is None
+    assert tx.value == 10**18
+    assert tx.calldata == bytes.fromhex("dd687345")
+    assert tx.chain == "ETH" and tx.native_symbol == "ETH"
+
+
+def test_fetch_tx_reads_a_mined_transaction_with_its_fee(monkeypatch):
+    adapter = EthAdapter()
+    _fake_chain(
+        monkeypatch,
+        adapter,
+        {
+            "eth_getTransactionByHash": _rpc_tx(),
+            "eth_getTransactionReceipt": _rpc_receipt(),
+        },
+    )
+    tx = adapter.fetch_tx(TXID)
+    assert tx.confirmed is True
+    assert tx.block_number == 0x1406F40
+    assert tx.succeeded is True
+    assert tx.gas_used == 32212
+    assert tx.fee == 32212 * 10**9
+    assert tx.sender == SENDER and tx.to == TO
+    assert tx.txid == TXID
+
+
+def test_fetch_tx_reports_a_reverted_transaction_as_failed(monkeypatch):
+    """A revert still mines and still costs gas, but moved nothing: a vault
+    call that reverted is a swap that will never be witnessed."""
+    adapter = EthAdapter()
+    _fake_chain(
+        monkeypatch,
+        adapter,
+        {
+            "eth_getTransactionByHash": _rpc_tx(),
+            "eth_getTransactionReceipt": _rpc_receipt(status="0x0"),
+        },
+    )
+    tx = adapter.fetch_tx(TXID)
+    assert tx.succeeded is False
+    assert tx.fee == 32212 * 10**9
+
+
+def test_fetch_tx_keeps_a_mined_transaction_whose_receipt_lacks_the_outcome(
+    monkeypatch,
+):
+    """A pre-Byzantium receipt has ``root`` instead of ``status``, and an old
+    or odd node may leave out ``effectiveGasPrice``. The transaction was still
+    found: report it with the outcome and fee unknown rather than raising."""
+    adapter = EthAdapter()
+    receipt = _rpc_receipt()
+    del receipt["status"]
+    receipt["root"] = "0x" + "ab" * 32
+    del receipt["effectiveGasPrice"]
+    _fake_chain(
+        monkeypatch,
+        adapter,
+        {
+            "eth_getTransactionByHash": _rpc_tx(),
+            "eth_getTransactionReceipt": receipt,
+        },
+    )
+    tx = adapter.fetch_tx(TXID)
+    assert tx.confirmed is True
+    assert tx.succeeded is None
+    assert tx.gas_used == 32212
+    assert tx.fee is None  # no price, so no fee — not a guessed one
+
+
+def test_fetch_tx_ignores_a_malformed_status_but_keeps_the_fee(monkeypatch):
+    adapter = EthAdapter()
+    receipt = _rpc_receipt(status="garbage")
+    _fake_chain(
+        monkeypatch,
+        adapter,
+        {
+            "eth_getTransactionByHash": _rpc_tx(),
+            "eth_getTransactionReceipt": receipt,
+        },
+    )
+    tx = adapter.fetch_tx(TXID)
+    assert tx.succeeded is None
+    assert tx.fee == 32212 * 10**9
+
+
+def test_fetch_tx_refuses_an_rpc_that_answers_for_another_chain(monkeypatch):
+    """`--arb-rpc` pointed at an Ethereum node would otherwise label an
+    Ethereum transaction as Arbitrum's — and the Chainflip vault check, the
+    asset names and the fee's currency all follow from that label."""
+    from swapsack.chains.arb import ArbAdapter
+
+    adapter = ArbAdapter()
+    _fake_chain(monkeypatch, adapter, {"eth_getTransactionByHash": _rpc_tx()})
+    with pytest.raises(ValueError, match="chain id 1"):
+        adapter.fetch_tx(TXID)
+
+
+def test_fetch_tx_accepts_a_legacy_transaction_without_a_chain_id(monkeypatch):
+    """Pre-EIP-155 transactions carry no chainId; that is not a mismatch."""
+    adapter = EthAdapter()
+    body = _rpc_tx(block=None)
+    del body["chainId"]
+    _fake_chain(monkeypatch, adapter, {"eth_getTransactionByHash": body})
+    assert adapter.fetch_tx(TXID).value == 10**18
+
+
+def test_fetch_tx_uses_the_retrying_read_path(monkeypatch):
+    """A lookup is a read, so it rides out a dropped request like every other
+    public-API read does; only a broadcast must never be replayed blindly."""
+    adapter = EthAdapter()
+    calls = []
+
+    def post_query(url, **kwargs):
+        calls.append(kwargs["json"]["method"])
+        return _FakeResp({"jsonrpc": "2.0", "id": 1, "result": None})
+
+    def no_plain_post(*a, **k):
+        raise AssertionError("a read must not use the non-retrying _post")
+
+    monkeypatch.setattr(adapter, "_post_query", post_query)
+    monkeypatch.setattr(adapter, "_post", no_plain_post)
+    assert adapter.fetch_tx(TXID) is None
+    assert calls == ["eth_getTransactionByHash"]
+
+
+def test_deposit_memo_reads_a_native_deposit_and_a_router_deposit():
+    from swapsack.chains.eth import encode_deposit, evm_deposit_memo
+
+    # A native deposit carries the memo as the calldata itself.
+    assert evm_deposit_memo(BTC_MEMO.encode()) == BTC_MEMO.encode()
+    # A token deposit carries it inside depositWithExpiry's string argument.
+    data = encode_deposit(VAULT, "0x" + "a0" * 20, 5, BTC_MEMO, 1_900_000_000)
+    assert evm_deposit_memo(bytes.fromhex(data[2:])) == BTC_MEMO.encode()
+    # Neither: no calldata, or a call into something else entirely.
+    assert evm_deposit_memo(b"") is None
+    assert evm_deposit_memo(bytes.fromhex("dd687345") + b"\x00" * 64) is None

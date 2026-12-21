@@ -184,6 +184,72 @@ def _decode_call(data: str, selector: str, types: list[str]) -> tuple[Any, ...]:
     return tuple(abi_decode(types, raw[4:]))
 
 
+@dataclasses.dataclass(frozen=True)
+class EvmTx:
+    """What an EVM transaction did, as the chain reports it — for ``status``.
+
+    The EVM counterpart of :class:`~swapsack.chains.base.TxSummary`, kept apart
+    because the shapes do not meet: an account-model transaction has one sender,
+    one recipient and a calldata blob where a UTXO one has inputs and outputs.
+    Amounts are in wei (the native coin's own base unit), not THORChain's 1e8.
+    """
+
+    txid: str
+    chain: str  # the adapter's chain key: "ETH", "ARB", "AVAX", "BSC"
+    native_symbol: str  # what ``value`` and ``fee`` are denominated in
+    native_asset: str  # the adapter's pool name for the coin, e.g. "ARB.ETH"
+    sender: str
+    to: str | None  # None for a contract creation
+    value: int
+    calldata: bytes
+    block_number: int | None  # None while pending
+    # None while pending: a mempool transaction has no outcome yet — nor when
+    # the receipt does not say (a pre-Byzantium one has no `status`). A revert
+    # still mines, and still costs its gas, but moved nothing.
+    succeeded: bool | None
+    gas_used: int | None
+    fee: int | None  # gasUsed * effectiveGasPrice, once mined and both known
+
+    @property
+    def confirmed(self) -> bool:
+        return self.block_number is not None
+
+
+def evm_deposit_memo(calldata: bytes) -> bytes | None:
+    """The THORChain/Maya memo an EVM deposit carries, or ``None``.
+
+    Two shapes, matching how this wallet builds them: a native deposit is a
+    plain value transfer to the vault whose calldata *is* the memo's ASCII, and
+    a token deposit is ``router.depositWithExpiry(…, memo, expiry)``. Only
+    printable ASCII counts as a native memo — a contract call's selector is
+    almost never that — and whether the text is a memo *command* is the
+    caller's question, not this one's.
+    """
+    if not calldata:
+        return None
+    if calldata[:4].hex() == DEPOSIT_SELECTOR:
+        try:
+            _vault, _token, _amount, memo, _expiry = _decode_call(
+                "0x" + calldata.hex(),
+                DEPOSIT_SELECTOR,
+                ["address", "address", "uint256", "string", "uint256"],
+            )
+        except Exception:  # noqa: BLE001 (eth_abi raises a zoo of types on junk)
+            return None
+        return str(memo).encode()
+    if all(0x20 <= b < 0x7F for b in calldata):
+        return calldata
+    return None
+
+
+def _receipt_int(receipt: dict[str, Any], key: str) -> int | None:
+    """A receipt's hex quantity, or ``None`` if it is missing or malformed."""
+    try:
+        return int(receipt[key], 16)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def verify_eth_token_swap(
     *, built: EthTokenBuiltSwap, destination: str, now: int, max_fee_wei: int
 ) -> list[str]:
@@ -580,8 +646,15 @@ class EthAdapter(HttpClient):
 
     # --- JSON-RPC ---
 
-    def _rpc(self, method: str, params: list[object]) -> object:
-        resp = self._post(
+    def _rpc(self, method: str, params: list[object], *, query: bool = False) -> object:
+        """One JSON-RPC call; ``query=True`` for a read that may be replayed.
+
+        A query rides out a dropped request with the retrying POST every other
+        public-API read uses. Everything else — a broadcast above all — keeps
+        the single plain POST, because replaying it is the caller's question.
+        """
+        post = self._post_query if query else self._post
+        resp = post(
             self.rpc_url,
             json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
         )
@@ -594,6 +667,64 @@ class EthAdapter(HttpClient):
                 f"RPC {method}: malformed response (no result): {payload!r}"
             )
         return payload["result"]
+
+    def fetch_tx(self, txid: str) -> EvmTx | None:
+        """What a transaction did, or ``None`` if this chain has never seen it.
+
+        Read-only and keyless (a txid is public), so it works for a hash this
+        wallet did not create. The receipt is only asked for once the
+        transaction is mined; a pending one has no outcome and no fee yet.
+
+        Raises ``ValueError`` if the node answers with a transaction signed for
+        another chain: a misconfigured ``--arb-rpc`` pointed at an Ethereum
+        node would otherwise have every label downstream — asset names, the
+        fee's currency, which Chainflip Vault to expect — silently wrong. A
+        legacy (pre-EIP-155) transaction carries no chain id and is accepted.
+        """
+        body = self._rpc("eth_getTransactionByHash", [txid], query=True)
+        if body is None:
+            return None
+        if not isinstance(body, dict):
+            raise ValueError(f"malformed transaction for {txid}: {body!r}")
+        chain_id = body.get("chainId")
+        if chain_id is not None and int(str(chain_id), 16) != self.chain_id:
+            raise ValueError(
+                f"the {self.chain} RPC answered with a transaction for chain id "
+                f"{int(str(chain_id), 16)}, expected {self.chain_id}"
+            )
+        block = body.get("blockNumber")
+        succeeded = gas_used = fee = None
+        if block is not None:
+            receipt = self._rpc("eth_getTransactionReceipt", [txid], query=True)
+            # A node can serve the transaction a beat before its receipt;
+            # report what is known rather than guessing an outcome. Each field
+            # stands alone: a pre-Byzantium receipt has `root`, not `status`,
+            # and an old node may omit `effectiveGasPrice` — neither hides the
+            # transaction itself, which was found.
+            if isinstance(receipt, dict):
+                status = _receipt_int(receipt, "status")
+                succeeded = None if status is None else status == 1
+                gas_used = _receipt_int(receipt, "gasUsed")
+                price = _receipt_int(receipt, "effectiveGasPrice")
+                if gas_used is not None and price is not None:
+                    fee = gas_used * price
+        try:
+            return EvmTx(
+                txid=str(body.get("hash") or txid),
+                chain=self.chain,
+                native_symbol=self.native_symbol,
+                native_asset=self.asset,
+                sender=str(body["from"]).lower(),
+                to=str(body["to"]).lower() if body.get("to") else None,
+                value=int(body.get("value") or "0x0", 16),
+                calldata=bytes.fromhex(str(body.get("input") or "0x")[2:]),
+                block_number=int(block, 16) if block is not None else None,
+                succeeded=succeeded,
+                gas_used=gas_used,
+                fee=fee,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"malformed transaction for {txid}: {exc!r}") from exc
 
     def get_nonce(self, address: str) -> int:
         return int(self._rpc("eth_getTransactionCount", [address, "pending"]), 16)
