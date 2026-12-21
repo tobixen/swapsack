@@ -6053,6 +6053,13 @@ def test_status_reports_both_legs_of_a_partially_filled_partially_refunded_swap(
     assert "refund tx 382c98" in out
 
 
+def test_a_chainflip_amount_prints_its_18_decimals_exactly():
+    """0.1 ETH read back through a float printed as 0.100000000000000006 ETH:
+    float64 carries ~16 significant digits, and all 18 decimals are shown."""
+    assert cli._swap_amount(10**17, "Ethereum", "ETH") == "0.100000000000000000 ETH"
+    assert cli._swap_amount(123_456_789, "Bitcoin", "BTC") == "1.23456789 BTC"
+
+
 def test_status_prints_base_units_for_an_asset_it_cannot_scale(monkeypatch, capsys):
     """Chainflip trades assets this wallet has no key for. Scaling one by a
     guessed number of decimals would misreport the amount by orders of

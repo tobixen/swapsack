@@ -5109,7 +5109,10 @@ def _swap_amount(amount: int | None, chain: str, asset: str) -> str:
     decimals = asset_decimals(chain, asset)
     if decimals is None:
         return f"{amount} base units {asset}"
-    return f"{amount / 10**decimals:.{decimals}f} {asset}"
+    # Decimal, not a float: float64 carries ~16 significant digits, so an
+    # 18-decimal amount printed in full shows noise (0.1 ETH read back as
+    # 0.100000000000000006).
+    return f"{Decimal(amount).scaleb(-decimals):.{decimals}f} {asset}"
 
 
 def _print_chainflip_swap(
