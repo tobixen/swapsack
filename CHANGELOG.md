@@ -23,6 +23,20 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Added
 
+- **`create-request`: payment requests and QR codes.** Prints your receive
+  address for `--asset`, or with `--amount` a BIP21 (BTC, DASH, ZEC) or
+  EIP-681 (native ETH, ETH-ARB, AVAX, BNB) payment URI, optionally with
+  `--label`/`--message`. `--qr-out FILE.png|.svg` and `--qr-terminal` draw it
+  as a QR code, with the new optional `qr` extra (segno; qrcode also works).
+  `--reuse` is required on UTXO chains, where every request hands out the same
+  address.
+- **Amounts in a currency, and margins, for `send` and `create-request`.**
+  `--amount 100EUR` (or `'1000 NOK'`, `1.5kNOK`; any ISO 4217 currency,
+  gold and silver included) is converted at the mean of CoinGecko's and
+  Coinbase's prices; `3mBTC` and `250µBTC` work for the asset itself. A send
+  is refused unless both have a price and they agree within 2%. `--margin 2%`
+  asks for or sends 2% more; `--my-margin 2%` asks for 2% more or sends 2%
+  less. `--margin -2%` works.
 - **`balance --lp-yield`: what each liquidity position earned.** After the
   sheet, one block per THORChain/Maya position lists its adds and withdraws,
   the fee yield in the pool's asset net of price moves, its value now, and the

@@ -8056,3 +8056,368 @@ def test_balance_lp_yield_prints_a_block_per_position_after_the_sheet(
     handed.clear()
     assert cli.cmd_balance(build_parser().parse_args(["balance"])) == 0
     assert handed == []
+
+
+# --- create-request and fiat amounts ------------------------------------------
+
+REQ_BTC = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+REQ_EVM = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+
+
+@pytest.fixture
+def req_wallet(monkeypatch):
+    """A wallet whose own addresses are fixed, and prices that are recorded."""
+    monkeypatch.setattr(cli, "_load_mnemonic", lambda args: ("mnemonic", ""))
+    addresses = {"BTC": REQ_BTC, "ETH": REQ_EVM, "TRON": "TXYZtron"}
+    monkeypatch.setattr(
+        cli,
+        "_derive_destination_address",
+        lambda chain, mnemonic, passphrase="": addresses.get(chain),
+    )
+    asked = []
+    prices = {"CoinGecko": Decimal(50000), "Coinbase": Decimal(50000)}
+
+    def fiat_prices(asset_key, currency):
+        asked.append((asset_key, currency))
+        return dict(prices)
+
+    monkeypatch.setattr(cli, "_fiat_prices", fiat_prices)
+    return SimpleNamespace(asked=asked, prices=prices)
+
+
+def _request(*argv):
+    args = build_parser().parse_args(cli._glue_signed_values(["create-request", *argv]))
+    return args.func(args)
+
+
+def test_create_request_without_amount_prints_the_address(req_wallet, capsys):
+    assert _request("--asset", "BTC", "--reuse") == 0
+    assert capsys.readouterr().out == f"{REQ_BTC}\n"
+    assert req_wallet.asked == []
+
+
+def test_create_request_on_a_utxo_chain_requires_reuse(req_wallet, capsys):
+    # One receive address per chain: handing it out again links the payments.
+    assert _request("--asset", "BTC", "--amount", "0.001") == 2
+    assert "--reuse" in capsys.readouterr().err
+
+
+def test_create_request_on_an_account_chain_needs_no_reuse(req_wallet, capsys):
+    assert _request("--asset", "eth", "--amount", "0.01") == 0
+    assert capsys.readouterr().out == f"ethereum:{REQ_EVM}@1?value=10000000000000000\n"
+
+
+def test_create_request_crypto_amount_makes_bip21(req_wallet, capsys):
+    assert _request("--asset", "BTC", "--reuse", "--amount", "0.003") == 0
+    assert capsys.readouterr().out == f"bitcoin:{REQ_BTC}?amount=0.003\n"
+    assert req_wallet.asked == []
+
+
+def test_create_request_fiat_with_my_margin(req_wallet, capsys):
+    # 100 EUR + 2% at 50 000 EUR/BTC = 0.00204 BTC.
+    rc = _request(
+        "--asset", "BTC", "--reuse", "--amount", "100EUR", "--my-margin", "2%"
+    )
+    assert rc == 0
+    out, err = capsys.readouterr()
+    assert out == f"bitcoin:{REQ_BTC}?amount=0.00204\n"
+    assert req_wallet.asked == [("BTC", "EUR")]
+    assert "100 EUR" in err and "+2%" in err and "50000" in err
+
+
+def test_create_request_fiat_rounds_up(req_wallet, capsys):
+    req_wallet.prices.update(CoinGecko=Decimal(30000), Coinbase=Decimal(30000))
+    assert _request("--asset", "BTC", "--reuse", "--amount", "100 NOK") == 0
+    # 100/30000 = 0.0033333… → rounded up, never asking for less.
+    assert capsys.readouterr().out == f"bitcoin:{REQ_BTC}?amount=0.00333334\n"
+
+
+def test_create_request_refuses_disagreeing_prices(req_wallet, capsys):
+    req_wallet.prices.update(Coinbase=Decimal(60000))
+    assert _request("--asset", "BTC", "--reuse", "--amount", "100EUR") == 2
+    assert "disagree" in capsys.readouterr().err
+
+
+def test_create_request_accepts_one_price_source_with_a_note(req_wallet, capsys):
+    del req_wallet.prices["Coinbase"]
+    assert _request("--asset", "BTC", "--reuse", "--amount", "100EUR") == 0
+    out, err = capsys.readouterr()
+    assert out == f"bitcoin:{REQ_BTC}?amount=0.002\n"
+    assert "only CoinGecko" in err
+
+
+def test_create_request_fiat_needs_the_price_check(req_wallet, capsys):
+    rc = _request("--asset", "BTC", "--reuse", "--amount", "100EUR", "--no-price-check")
+    assert rc == 2
+    assert req_wallet.asked == []
+    assert "--no-price-check" in capsys.readouterr().err
+
+
+def test_create_request_margin_needs_an_amount(req_wallet, capsys):
+    assert _request("--asset", "BTC", "--reuse", "--margin", "2%") == 2
+
+
+def test_create_request_margins_are_exclusive():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            ["create-request", "--margin", "2%", "--my-margin", "2%"]
+        )
+
+
+def test_create_request_bad_margin_is_a_usage_error():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["create-request", "--margin", "2"])
+
+
+def test_create_request_without_uri_standard_shows_the_amount(req_wallet, capsys):
+    assert _request("--asset", "USDT-TRON", "--amount", "25") == 0
+    out, err = capsys.readouterr()
+    assert out == "TXYZtron\n"
+    assert "25 USDT-TRON" in err
+
+
+def test_create_request_for_a_chain_we_cannot_receive_on(req_wallet, capsys):
+    assert _request("--asset", "LTC", "--amount", "1") == 2
+    assert "LTC" in capsys.readouterr().err
+
+
+def test_create_request_writes_a_qr(req_wallet, tmp_path, capsys):
+    pytest.importorskip("segno")
+    out = tmp_path / "req.png"
+    rc = _request(
+        "--asset", "BTC", "--reuse", "--amount", "0.003", "--qr-out", str(out)
+    )
+    assert rc == 0
+    assert out.read_bytes().startswith(b"\x89PNG")
+
+
+def test_create_request_label_and_message(req_wallet, capsys):
+    rc = _request(
+        "--asset", "BTC", "--reuse", "--amount", "0.003",
+        "--label", "Ola", "--message", "rent",
+    )  # fmt: skip
+    assert rc == 0
+    assert capsys.readouterr().out == (
+        f"bitcoin:{REQ_BTC}?amount=0.003&label=Ola&message=rent\n"
+    )
+
+
+@pytest.fixture
+def send_spy(req_wallet, monkeypatch):
+    """Stop `send` where it hands over to the UTXO path; record the amount."""
+    seen = []
+
+    def fake_send_utxo(args, factory):
+        seen.append(args.amount)
+        return 0
+
+    monkeypatch.setattr(cli, "_send_utxo", fake_send_utxo)
+    return seen
+
+
+def _send(*argv):
+    args = build_parser().parse_args(cli._glue_signed_values(["send", REQ_BTC, *argv]))
+    return args.func(args)
+
+
+def test_send_plain_amount_is_unchanged(send_spy):
+    assert _send("--amount", "0.001") == 0
+    assert send_spy == [Decimal("0.001")]
+
+
+def test_send_fiat_with_my_margin_sends_less(send_spy, req_wallet, capsys):
+    # 100 EUR - 2% at 50 000 EUR/BTC = 0.00196 BTC.
+    assert _send("--amount", "100EUR", "--my-margin", "2%") == 0
+    assert send_spy == [Decimal("0.00196")]
+    assert "CoinGecko" in capsys.readouterr().out
+
+
+def test_send_fiat_with_margin_is_literal(send_spy):
+    assert _send("--amount", "100 EUR", "--margin", "2%") == 0
+    assert send_spy == [Decimal("0.00204")]
+
+
+def test_send_fiat_rounds_down(send_spy, req_wallet):
+    req_wallet.prices.update(CoinGecko=Decimal(30000), Coinbase=Decimal(30000))
+    assert _send("--amount", "100EUR") == 0
+    assert send_spy == [Decimal("0.00333333")]
+
+
+def test_send_fiat_requires_two_price_sources(send_spy, req_wallet, capsys):
+    del req_wallet.prices["Coinbase"]
+    assert _send("--amount", "100EUR") == 2
+    assert send_spy == []
+    assert "only CoinGecko" in capsys.readouterr().err
+
+
+def test_send_fiat_refuses_disagreeing_prices(send_spy, req_wallet):
+    req_wallet.prices.update(Coinbase=Decimal(55000))
+    assert _send("--amount", "100EUR") == 2
+    assert send_spy == []
+
+
+def test_send_fiat_needs_the_price_check(send_spy, req_wallet):
+    assert _send("--amount", "100EUR", "--no-price-check") == 2
+    assert req_wallet.asked == []
+
+
+def test_send_max_takes_no_margin(send_spy):
+    assert _send("--amount", "max", "--margin", "2%") == 2
+    assert send_spy == []
+
+
+def test_send_crypto_amount_with_margin(send_spy):
+    assert _send("--amount", "0.001", "--margin", "-10%") == 0
+    assert send_spy == [Decimal("0.0009")]
+
+
+def test_send_another_assets_unit_is_refused(send_spy, capsys):
+    assert _send("--amount", "0.1ETH") == 2
+    assert send_spy == []
+
+
+def test_send_fiat_vs_payment_uri_amount(send_spy, capsys):
+    # The URI's amount must still agree with what --amount resolves to.
+    args = build_parser().parse_args(
+        ["send", f"bitcoin:{REQ_BTC}?amount=0.002", "--amount", "100EUR"]
+    )
+    assert args.func(args) == 0
+    assert send_spy == [Decimal("0.002")]
+
+
+def test_send_margin_is_shown_without_rounding_noise(send_spy, req_wallet, capsys):
+    req_wallet.prices.update(CoinGecko=Decimal(30000), Coinbase=Decimal(30000))
+    assert _send("--amount", "100EUR", "--my-margin", "2%") == 0
+    out = capsys.readouterr().out
+    assert "= 100 EUR -2%\n" in out
+
+
+def test_send_takes_prefixed_units(send_spy, req_wallet):
+    assert _send("--amount", "3mBTC") == 0
+    assert _send("--amount", "1.5 kEUR") == 0
+    assert send_spy == [Decimal("0.003"), Decimal("0.03")]
+    assert req_wallet.asked == [("BTC", "EUR")]
+
+
+def test_send_amount_in_the_assets_own_unit_is_checked(send_spy, capsys):
+    # The suffixed form must meet the same floor as a bare number.
+    assert _send("--amount", "0.00000000001BTC") == 2
+    assert send_spy == []
+    assert "base unit" in capsys.readouterr().err
+
+
+def test_create_request_rate_line_keeps_a_cheap_price(req_wallet, capsys):
+    req_wallet.prices.update(CoinGecko=Decimal("0.2537"), Coinbase=Decimal("0.2537"))
+    assert _request("--asset", "TRX", "--amount", "10EUR") == 0
+    assert "rate:    0.2537 EUR/TRX" in capsys.readouterr().err
+
+
+def test_create_request_refuses_max(req_wallet, capsys):
+    assert _request("--asset", "ETH", "--amount", "max") == 2
+    assert "max" in capsys.readouterr().err
+
+
+def test_create_request_says_when_eip681_drops_the_label(req_wallet, capsys):
+    assert _request("--asset", "ETH", "--amount", "0.01", "--label", "Ola") == 0
+    out, err = capsys.readouterr()
+    assert out == f"ethereum:{REQ_EVM}@1?value=10000000000000000\n"
+    assert "label" in err
+
+
+@pytest.mark.parametrize("name", ["qr", "qr.jpg", "qr.gif"])
+def test_create_request_qr_out_must_be_png_or_svg(name):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            ["create-request", "--asset", "ETH", "--qr-out", name]
+        )
+
+
+class _FakeSource:
+    calls: list = []
+    fail = False
+
+    def __init__(self, timeout=None):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def spot(self, coin_ids, *, vs):
+        type(self).calls.append((tuple(coin_ids), vs))
+        if type(self).fail:
+            raise OSError("down")
+        return {cid: {v: 50000.3 for v in vs} for cid in coin_ids}
+
+
+@pytest.fixture
+def fake_sources(monkeypatch):
+    """Offline stand-ins for CoinGecko and Coinbase, recording what was asked."""
+    from swapsack import pricefeed
+
+    feed = type("Feed", (_FakeSource,), {"calls": [], "fail": False})
+    coinbase_calls: list = []
+    coinbase_rates: dict = {}
+    coinbase_error: list = []
+
+    class Rates(_FakeSource):
+        def rates(self, symbol):
+            coinbase_calls.append(symbol)
+            if coinbase_error:
+                raise coinbase_error[0]
+            return dict(coinbase_rates.get(symbol, {}))
+
+    monkeypatch.setattr(pricefeed, "PriceFeed", feed)
+    monkeypatch.setattr(pricefeed, "CoinbaseRates", Rates)
+    return SimpleNamespace(
+        feed=feed, coinbase=coinbase_calls, rates=coinbase_rates, error=coinbase_error
+    )
+
+
+def test_fiat_prices_asks_both_sources(fake_sources):
+    fake_sources.rates["BTC"] = {"EUR": Decimal("50001")}
+    prices = cli._fiat_prices("BTC", "EUR")
+    # The float from CoinGecko goes through str(), not binary expansion.
+    assert prices == {"CoinGecko": Decimal("50000.3"), "Coinbase": Decimal("50001")}
+    assert fake_sources.feed.calls == [(("bitcoin",), ("eur",))]
+    assert fake_sources.coinbase == ["BTC"]
+
+
+@pytest.mark.parametrize(
+    ("asset", "symbol"), [("ETH-ARB", "ETH"), ("USDT-TRON", "USDT"), ("BTC", "BTC")]
+)
+def test_fiat_prices_maps_the_asset_to_a_coinbase_symbol(fake_sources, asset, symbol):
+    fake_sources.rates[symbol] = {"NOK": Decimal(7)}
+    prices = cli._fiat_prices(asset, "NOK")
+    assert fake_sources.coinbase == [symbol]
+    assert prices["Coinbase"] == Decimal(7)
+    assert "CoinGecko" in prices
+
+
+def test_fiat_prices_drops_a_source_without_a_price(fake_sources, capsys):
+    # Coinbase answers 400 for an unknown base, which rates() turns into {}.
+    assert set(cli._fiat_prices("BTC", "EUR")) == {"CoinGecko"}
+
+
+def test_fiat_prices_drops_a_failing_source_with_a_note(fake_sources, capsys):
+    fake_sources.error.append(OSError("refused"))
+    fake_sources.feed.fail = True
+    assert cli._fiat_prices("BTC", "EUR") == {}
+    err = capsys.readouterr().err
+    assert "no CoinGecko price" in err and "no Coinbase price" in err
+
+
+def test_glue_signed_values():
+    glue = cli._glue_signed_values
+    assert glue(["send", "--margin", "-2%", "x"]) == ["send", "--margin=-2%", "x"]
+    assert glue(["--my-margin", "-2%"]) == ["--my-margin=-2%"]
+    assert glue(["--margin", "2%", "-y"]) == ["--margin", "2%", "-y"]
+    assert glue(["--margin"]) == ["--margin"]
+    assert glue(["--amount", "-1"]) == ["--amount", "-1"]
+
+
+def test_main_accepts_a_negative_margin(send_spy):
+    assert cli.main(["send", REQ_BTC, "--amount", "0.001", "--my-margin", "-10%"]) == 0
+    assert send_spy == [Decimal("0.0011")]

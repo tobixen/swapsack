@@ -327,3 +327,67 @@ def test_the_history_lookup_can_end_before_now():
     now = datetime(2026, 12, 12, tzinfo=UTC)
     feed.history("ethereum", "eur", since, until=until, now=now)
     assert session.kwargs[0]["params"]["to"] == int(until.timestamp())
+
+
+# --- Coinbase, the second source for fiat conversions ------------------------
+
+# Trimmed from a live api.coinbase.com/v2/exchange-rates?currency=BTC answer:
+# every rate is a decimal string, which must stay a Decimal.
+COINBASE_BTC = {
+    "data": {
+        "currency": "BTC",
+        "rates": {"EUR": "42040.15", "NOK": "447656.83423428", "USD": "44984.6"},
+    }
+}
+
+
+def test_parse_coinbase_rates_keeps_decimals():
+    from decimal import Decimal
+
+    from swapsack.pricefeed import parse_coinbase_rates
+
+    assert parse_coinbase_rates(COINBASE_BTC, "BTC") == {
+        "EUR": Decimal("42040.15"),
+        "NOK": Decimal("447656.83423428"),
+        "USD": Decimal("44984.6"),
+    }
+
+
+def test_parse_coinbase_rates_refuses_another_base():
+    # The answer names its base currency; a mismatch is a wrong answer.
+    from swapsack.pricefeed import parse_coinbase_rates
+
+    assert parse_coinbase_rates(COINBASE_BTC, "ETH") == {}
+
+
+def test_parse_coinbase_rates_skips_junk():
+    from decimal import Decimal
+
+    from swapsack.pricefeed import parse_coinbase_rates
+
+    body = {"data": {"currency": "BTC", "rates": {"EUR": "x", "NOK": "1", "Q": None}}}
+    assert parse_coinbase_rates(body, "BTC") == {"NOK": Decimal(1)}
+    assert parse_coinbase_rates({"error": "base currency not recognized"}, "TRX") == {}
+
+
+def test_coinbase_rates_requests_the_base(monkeypatch):
+    from decimal import Decimal
+
+    from swapsack.pricefeed import CoinbaseRates
+
+    class Body:
+        status_code = 200
+        headers: dict = {}
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return COINBASE_BTC
+
+    rates = CoinbaseRates()
+    session = FakeSession(Body())
+    rates._session = session  # type: ignore[assignment]
+    assert rates.rates("BTC")["EUR"] == Decimal("42040.15")
+    assert session.gets == ["https://api.coinbase.com/v2/exchange-rates"]
+    assert session.kwargs[0]["params"] == {"currency": "BTC"}

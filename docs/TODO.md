@@ -583,6 +583,24 @@ environment — e.g. `git --git-dir="$LYCHEE_DIR/.git"`, or clearing `GIT_DIR`,
 hook at the `pre-push` stage hits it. Drop the workaround here once it is fixed
 and released.
 
+## `create-request`: fresh addresses instead of `--reuse`
+
+Every request hands out the chain's one receive address, which is why `--reuse`
+is required on the UTXO chains. The planned steps (owner, 2026-12-22):
+
+1. Done: `--reuse` is required on BTC, DASH, ZEC and ADA.
+2. Store each request made (asset, address, amount, time) and require
+   `--reuse` only when the address's previous request has already been paid.
+3. A fresh receive index per request. The gap-limit scan that `send`,
+   `balance` and `utxos` need for that already exists (`chains/scan.py`,
+   `_scan_used`), so this is mostly picking the first unused index and
+   storing it. A gap of more than 20 unused requests would hide later ones
+   from that scan.
+
+Not done either: refusing a currency `--amount` together with `--yes` on
+`send`. The two-source check refuses a send whenever one of the sources is
+missing, which CoinGecko's keyless rate limit triggers within a few requests.
+
 ## Other known gaps
 
 - **The symmetric asset leg is not checked against the dust threshold.**

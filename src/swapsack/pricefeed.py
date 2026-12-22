@@ -1,12 +1,17 @@
 """Best-effort external spot-price lookup, to compare a swap quote against a
 public market mid.
 
-This is **advisory only**: it is used to print a "vs market" line so the user
+This is **advisory**: it is used to print a "vs market" line so the user
 can see the *total* realised cost of a swap (protocol fees + slip + the
 pool-vs-market spread that arbitrageurs capture), which the quote's own fee
-fields do not include. It is never consulted when building, verifying, or
-broadcasting a transaction — a wrong or unreachable price must never change what
-gets signed, so every caller treats a failure here as "just skip the line".
+fields do not include. Those callers treat a failure here as "just skip the
+line".
+
+The one exception is an amount the user gives in a currency (``send --amount
+100EUR``, ``create-request``). There a price does decide what gets signed or
+asked for. For that, two independent sources (CoinGecko and Coinbase) must
+agree before the conversion is used (``payreq.combine_prices``), and the rate
+is shown before the confirmation.
 
 Keyless (CoinGecko ``simple/price``). The pure helpers are kept free of I/O so
 they can be unit-tested against a recorded response.
@@ -24,6 +29,7 @@ import dataclasses
 import time
 from collections.abc import Collection, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 
 from swapsack.net import HttpClient
 from swapsack.thorchain import THORCHAIN_UNIT, PoolDepth
@@ -325,3 +331,52 @@ class PriceFeed(HttpClient):
         )
         resp.raise_for_status()
         return parse_price_history(resp.json())
+
+
+# A second, independent keyless source, used only where a price decides an
+# amount (a fiat --amount): two sources that agree are much harder to get
+# wrong than one. Rates come as decimal strings, in every fiat currency.
+DEFAULT_COINBASE = "https://api.coinbase.com/v2"
+COINBASE = "Coinbase"
+
+
+def parse_coinbase_rates(payload: dict, base: str) -> dict[str, Decimal]:
+    """``{currency: price of one base}`` from an ``exchange-rates`` body.
+
+    An answer for another base than ``base`` (or an error body) yields ``{}``,
+    and so does a rate that is not a positive finite number.
+    """
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or str(data.get("currency", "")).upper() != base:
+        return {}
+    rates: dict[str, Decimal] = {}
+    for currency, value in (data.get("rates") or {}).items():
+        try:
+            rate = Decimal(str(value)) if value is not None else None
+        except InvalidOperation:
+            continue
+        if rate is not None and rate.is_finite() and rate > 0:
+            rates[str(currency).upper()] = rate
+    return rates
+
+
+class CoinbaseRates(HttpClient):
+    """Thin keyless client for Coinbase's public exchange rates."""
+
+    source = COINBASE
+
+    def __init__(self, base_url: str = DEFAULT_COINBASE, timeout: float = 10.0) -> None:
+        # No retries, for the same reason as PriceFeed: it sits in front of a
+        # confirmation prompt.
+        super().__init__(timeout, retries=0)
+        self.base_url = base_url.rstrip("/")
+
+    def rates(self, symbol: str) -> dict[str, Decimal]:
+        """``{currency: price}`` of one ``symbol`` (BTC, ETH, …); ``{}`` if unknown."""
+        resp = self._get(
+            f"{self.base_url}/exchange-rates", params={"currency": symbol.upper()}
+        )
+        if resp.status_code == 400:  # "base currency not recognized"
+            return {}
+        resp.raise_for_status()
+        return parse_coinbase_rates(resp.json(), symbol.upper())

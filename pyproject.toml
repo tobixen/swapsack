@@ -39,6 +39,11 @@ dependencies = [
   "cbor2>=5.6",
 ]
 
+[project.optional-dependencies]
+# QR codes for `create-request --qr-out/--qr-terminal`. qrcode also works
+# (with Pillow for PNG) if that is what is installed.
+qr = ["segno>=1.6"]
+
 [project.scripts]
 swapsack = "swapsack.cli:main"
 
@@ -49,7 +54,7 @@ Issues = "https://github.com/tobixen/swapsack/issues"
 [dependency-groups]
 # hatchling is a build backend, not a runtime dep — it's here so the tests can
 # import and exercise hatch_build.py's completion hook.
-dev = ["pytest>=8", "ruff>=0.15", "pre-commit>=4", "hatchling"]
+dev = ["pytest>=8", "ruff>=0.15", "pre-commit>=4", "hatchling", "segno>=1.6"]
 
 [tool.uv]
 # On Python 3.13/3.14 there is no prebuilt coincurve wheel (pulled in transitively

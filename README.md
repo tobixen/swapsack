@@ -319,6 +319,10 @@ swapsack send  0x...recipient --asset ETH --amount 0.01        # native ETH
 swapsack send  0x...recipient --asset USDT-ETH --amount max    # sweep tokens
 swapsack send  T...recipient --asset USDT-TRON --amount 25     # TRC-20
 swapsack send  bitcoin:bc1q...?label=Alice --amount 0.001      # BIP21 URI / QR code
+swapsack send  bc1q...recipient --amount 100EUR --my-margin 2%  # 98 EUR worth of BTC
+swapsack create-request --asset ETH                            # just your ETH address
+swapsack create-request --amount 1000NOK --reuse --qr-out qr.png  # BIP21 URI + QR code
+swapsack create-request --amount '100 EUR' --my-margin 2% --reuse --qr-terminal
 swapsack bump  <txid>                                          # unstick a BTC tx (DRY RUN)
 swapsack bump  <txid> --fee-rate 25 --confirm                  # …at an explicit sats/vB
 swapsack history                                               # every BTC tx the wallet touched
@@ -486,6 +490,44 @@ argcomplete's [global completion](https://github.com/kislyuk/argcomplete#activat
 (`activate-global-python-argcomplete`, one hook for every argcomplete-enabled
 command) also works: `swapsack` carries the `PYTHON_ARGCOMPLETE_OK` marker that
 hook requires.
+
+### Payment requests and amounts in a currency
+
+`create-request` prints what a payer needs: without `--amount`, your
+receive address for `--asset`; with it, a payment URI (BIP21 for BTC, DASH and
+ZEC, EIP-681 for native ETH, ETH-ARB, AVAX and BNB). `--qr-out FILE.png` (or
+`.svg`) writes it as a QR code, and `--qr-terminal` draws one. Both need the `qr`
+extra (`segno`); `qrcode` works too if that is what is installed. The URI (or
+address) is the only line on stdout; the rate and notes go to stderr.
+
+TRON, Cardano, THOR/Maya and every token have no payment-URI standard that
+wallets share. For those, the request is the bare address, and you tell the
+payer the amount yourself.
+
+swapsack has a single receive address per UTXO chain, so every request on
+BTC, DASH, ZEC or ADA hands out the same one, which links your payments
+on-chain. `--reuse` is required there, to say you accept that. Fresh addresses
+per request are not done yet.
+
+`--amount` on `create-request` and `send` may be given in a currency:
+`100EUR`, `'1000 NOK'`, `100,5NOK`, `1.5kNOK`. The unit must be an ISO 4217
+code, which includes troy ounces of gold and silver (`XAU`, `XAG`, also `XPT`
+and `XPD`): another crypto ticker (`10XLM`) is refused. The dot is always a
+decimal point, but `1,000`, `1.000` and `12.500` are refused, since they mean
+a thousand in some notations and one in others; `1.234 NOK` is fine. A suffix
+naming the asset itself (`0.003BTC`, `3mBTC`, `250µBTC`) also works. A
+currency takes the prefixes `k` and `M`, the asset `k`, `m` and `µ` (or `u`). It is converted at the mean of CoinGecko's and
+Coinbase's prices, and refused if they disagree by more than 2%. A `send`
+needs both prices; a request makes do with one, with a note. The amount is
+rounded in your favour: up for a request, down for a send. A request is priced
+when it is made: the URI carries a fixed crypto amount.
+
+Two margins, because the sign depends on the side you are on:
+
+- `--margin 2%` is literal: 2% more, whether sending or receiving.
+- `--my-margin 2%` is in your favour: ask for 2% more, or send 2% less.
+
+`-2%` works for either.
 
 ## Related projects
 

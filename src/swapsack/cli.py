@@ -571,6 +571,227 @@ def cmd_address(args: argparse.Namespace) -> int:
     return 0
 
 
+class _AmountText(str):
+    """An ``--amount`` naming a unit (``100EUR``); resolved once the asset is known."""
+
+
+class AmountProblem(ValueError):
+    """An ``--amount``/``--margin`` combination that cannot be turned into an amount."""
+
+
+def _fiat_prices(asset_key: str, currency: str) -> dict[str, Decimal]:
+    """``{source: price of one asset_key in currency}`` from every source that has one.
+
+    CoinGecko and Coinbase are asked independently; a source that fails or has
+    no price is left out with a note, and the caller decides how many it needs.
+    """
+    from swapsack.pricefeed import COINBASE, SOURCE, CoinbaseRates, PriceFeed
+
+    errors = (*HTTP_ERRORS, OSError, KeyError, ValueError, TypeError, ArithmeticError)
+    prices: dict[str, Decimal] = {}
+    vs = currency.lower()
+    ref = _price_refs((asset_key,)).get(asset_key)
+    if ref is not None:
+        try:
+            with PriceFeed(timeout=5.0) as feed:
+                spot = feed.spot(list(ref.coin_ids), vs=(vs,))
+            prices[SOURCE] = Decimal(str(ref.price(spot, vs)))
+        except errors as exc:
+            print(
+                f"note: no {SOURCE} price ({exc or type(exc).__name__})",
+                file=sys.stderr,
+            )
+    symbol = asset_key.split("-", 1)[0]
+    try:
+        with CoinbaseRates(timeout=5.0) as rates:
+            rate = rates.rates(symbol).get(currency.upper())
+        if rate is not None:
+            prices[COINBASE] = rate
+    except errors as exc:
+        print(
+            f"note: no {COINBASE} price ({exc or type(exc).__name__})", file=sys.stderr
+        )
+    return prices
+
+
+def _resolve_amount(
+    args: argparse.Namespace, asset_key: str, *, receiving: bool
+) -> tuple[Decimal | str | None, list[str]]:
+    """Turn ``--amount`` and ``--margin``/``--my-margin`` into an amount of the asset.
+
+    Returns the amount (None when no ``--amount`` was given, ``"max"`` for a
+    sweep) and lines describing any conversion. A currency amount is converted
+    at the mean of the price sources: a send needs two that agree, a request
+    makes do with one (it signs nothing). The result is rounded in my favour:
+    up for a request, down for a send. A plain amount with no margin is
+    returned untouched.
+
+    Raises :class:`AmountProblem` for what cannot be resolved.
+    """
+    from swapsack.payreq import (
+        AmountSpec,
+        PriceProblem,
+        apply_margin,
+        asset_decimals,
+        combine_prices,
+        margin_text,
+        parse_amount_spec,
+        plain_decimal,
+        quantize,
+    )
+
+    margin = getattr(args, "margin", None)
+    my_margin = getattr(args, "my_margin", None)
+    has_margin = margin is not None or my_margin is not None
+    raw = args.amount
+    if raw is None:
+        if has_margin:
+            raise AmountProblem("a margin needs an --amount to apply to")
+        return None, []
+    if raw == "max":
+        if has_margin:
+            raise AmountProblem("--amount max takes no margin")
+        return "max", []
+    if isinstance(raw, Decimal):
+        spec = AmountSpec(raw)
+    else:
+        try:
+            spec = parse_amount_spec(str(raw), asset_key)
+        except ValueError as exc:
+            raise AmountProblem(str(exc)) from None
+        if spec == "max":
+            raise AmountProblem("--amount max takes no margin")
+    if spec.unit is None:
+        try:
+            # The same checks as a bare number: "0.00000000001BTC" is no
+            # more sendable than "0.00000000001".
+            _amount(format(spec.value, "f"))
+        except argparse.ArgumentTypeError as exc:
+            raise AmountProblem(str(exc)) from None
+        if not has_margin:
+            return spec.value, []
+
+    lines: list[str] = []
+    value = spec.value
+    described = f"{plain_decimal(value)} {spec.unit or asset_key}"
+    if spec.unit is not None:
+        if not getattr(args, "price_check", True):
+            raise AmountProblem(
+                f"an amount in {spec.unit} needs a price lookup: drop "
+                f"--no-price-check, or give the amount in {asset_key}"
+            )
+        prices = _fiat_prices(asset_key, spec.unit)
+        try:
+            price = combine_prices(prices, require=1 if receiving else 2)
+        except PriceProblem as exc:
+            raise AmountProblem(
+                f"cannot convert {described} to {asset_key}: {exc}"
+            ) from None
+        if len(prices) == 1:
+            lines.append(
+                f"note:    only {next(iter(prices))} has a price; it is not "
+                "cross-checked against a second source"
+            )
+        sources = ", ".join(f"{s} {_price_text(p)}" for s, p in prices.items())
+        when = time.strftime("%Y-%m-%d %H:%M %Z")
+        lines.append(
+            f"rate:    {_price_text(price)} {spec.unit}/{asset_key} "
+            f"(mean of {sources}; {when})"
+        )
+        value = value / price
+    adjusted = apply_margin(
+        value, receiving=receiving, margin=margin, my_margin=my_margin
+    )
+    if has_margin:
+        # From what was typed, not adjusted / value - 1, which carries the
+        # division's rounding noise into the line the user confirms.
+        if margin is None:
+            margin = my_margin if receiving else -my_margin
+        described += f" {margin_text(margin)}"
+    amount = quantize(adjusted, asset_decimals(asset_key), receiving=receiving)
+    if amount <= 0:
+        raise AmountProblem(f"{described} rounds to nothing in {asset_key}")
+    lines.append(f"amount:  {plain_decimal(amount)} {asset_key} = {described}")
+    return amount, lines
+
+
+def _price_text(price: Decimal) -> str:
+    """A price with at least six significant digits, and at least two decimals.
+
+    ``.2f`` alone shows TRX at 0.2537 EUR as 0.25, too coarse to check a
+    conversion against.
+    """
+    from swapsack.payreq import plain_decimal
+
+    places = max(2, 5 - price.adjusted())
+    return plain_decimal(price.quantize(Decimal(1).scaleb(-places)))
+
+
+def cmd_create_request(args: argparse.Namespace) -> int:
+    from swapsack.payreq import (
+        QrUnavailable,
+        carries_label,
+        payment_uri,
+        plain_decimal,
+        qr_terminal,
+        write_qr,
+    )
+
+    chain = ASSET[args.asset].split(".", 1)[0]
+    if chain in _UTXO_ADAPTERS and not args.reuse:
+        print(
+            f"swapsack has one receive address on {chain}, and every request "
+            "hands out the same one, which links all your payments on-chain. "
+            "Pass --reuse to accept that.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        amount, lines = _resolve_amount(args, args.asset, receiving=True)
+    except AmountProblem as exc:
+        print(f"amount: {exc}", file=sys.stderr)
+        return 2
+    if amount == "max":
+        print("amount: a request needs an amount, not max", file=sys.stderr)
+        return 2
+    mnemonic, passphrase = _load_mnemonic(args)
+    address = _derive_destination_address(chain, mnemonic, passphrase)
+    if address is None:
+        print(f"this wallet has no {args.asset} receive address", file=sys.stderr)
+        return 2
+    uri = payment_uri(
+        args.asset, address, amount, label=args.label, message=args.message
+    )
+    if uri is None and amount is not None:
+        if not any(line.startswith("amount:") for line in lines):
+            lines.append(f"amount:  {plain_decimal(amount)} {args.asset}")
+        lines.append(
+            f"note:    {args.asset} has no payment URI that wallets agree on, so "
+            "the address is all the QR code holds; tell the payer the amount"
+        )
+    elif (args.label or args.message) and not carries_label(args.asset):
+        lines.append(
+            f"note:    a {args.asset} payment URI cannot carry --label or "
+            "--message (BIP21 only), so they are left out"
+        )
+    # With nothing to ask for, the bare address is the request: it is what
+    # the user asked to see, and every wallet can read it.
+    data = uri if uri and (amount or args.label or args.message) else address
+    try:
+        if args.qr_out:
+            write_qr(data, args.qr_out)
+            lines.append(f"qr:      {args.qr_out}")
+        if args.qr_terminal:
+            lines.append(qr_terminal(data).rstrip("\n"))
+    except QrUnavailable as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    for line in lines:
+        print(line, file=sys.stderr)
+    print(data)
+    return 0
+
+
 def cmd_balance(args: argparse.Namespace) -> int:
     """Collect every row first, then print one aligned (and priced) sheet.
 
@@ -1776,6 +1997,13 @@ def cmd_send(args: argparse.Namespace) -> int:
     if problem:
         print(f"recipient: {problem}", file=sys.stderr)
         return 2
+    try:
+        args.amount, lines = _resolve_amount(args, args.asset, receiving=False)
+    except AmountProblem as exc:
+        print(f"amount: {exc}", file=sys.stderr)
+        return 2
+    for line in lines:
+        print(line)
     # Accept a BIP21-style payment URI (what wallets and QR codes hand out) and
     # spend to the address inside it. A URI amount that contradicts --amount is
     # refused rather than silently resolved either way: one of the two is what
@@ -5236,6 +5464,64 @@ def _pos_int(value: str) -> int:
     return n
 
 
+def _amount_or_money(value: str) -> Decimal | str:
+    """``--amount`` that may name a unit: a number or ``max`` as :func:`_amount`,
+    or ``100EUR``/``100 NOK``/``0.1 ETH``, kept as text until the asset is known."""
+    from swapsack.payreq import AMOUNT_RE
+
+    try:
+        Decimal(value)
+    except InvalidOperation:
+        if value.strip().lower() == "max":
+            return "max"
+        if AMOUNT_RE.match(value):
+            return _AmountText(value)
+        raise argparse.ArgumentTypeError(
+            f"amount must be a number, optionally with a currency (100EUR, "
+            f"'1000 NOK'), or 'max'; got {value!r}"
+        ) from None
+    return _amount(value)
+
+
+def _qr_path(value: str) -> str:
+    """argparse type for ``--qr-out``: a .png or .svg file name."""
+    from swapsack.payreq import QR_SUFFIXES
+
+    if Path(value).suffix.lower() not in QR_SUFFIXES:
+        raise argparse.ArgumentTypeError(
+            f"a QR code is written as .png or .svg, not {value!r}"
+        )
+    return value
+
+
+def _margin(value: str) -> Decimal:
+    from swapsack.payreq import parse_margin
+
+    try:
+        return parse_margin(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _add_margin_args(sub: argparse.ArgumentParser, *, receiving: bool) -> None:
+    """``--margin`` (literal) and ``--my-margin`` (in my favour); one at most."""
+    group = sub.add_mutually_exclusive_group()
+    group.add_argument(
+        "--margin",
+        type=_margin,
+        metavar="PCT",
+        help=f"{'ask for' if receiving else 'send'} PCT more than --amount: "
+        "2%% means 2%% more, -2%% means 2%% less",
+    )
+    favour = "ask for 2%% more" if receiving else "send 2%% less"
+    group.add_argument(
+        "--my-margin",
+        type=_margin,
+        metavar="PCT",
+        help=f"a margin in your favour: 2%% means {favour}",
+    )
+
+
 def _base_units(amount: Decimal, unit: int = THORCHAIN_UNIT) -> int:
     """Scale a human ``--amount`` (whole asset units) to integer base units.
 
@@ -5270,7 +5556,8 @@ def _add_price_check_args(sub: argparse.ArgumentParser) -> None:
         action="store_true",
         default=True,
         help="consult a public spot price (CoinGecko) to show the quote vs "
-        "market and fees in EUR; default on",
+        "market and fees in EUR, and (with Coinbase) to convert an amount "
+        "given in a currency; default on",
     )
     sub.add_argument(
         "--no-price-check",
@@ -5417,6 +5704,48 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--key")
     s.set_defaults(func=cmd_address)
+
+    s = sub.add_parser(
+        "create-request",
+        help="print a payment request (URI or address) for one of your "
+        "addresses, optionally as a QR code",
+    )
+    s.add_argument(
+        "--asset",
+        type=str.upper,
+        default="BTC",
+        choices=list(ASSET),
+        help="asset to be paid in (default BTC)",
+    )
+    s.add_argument(
+        "--amount",
+        type=_amount_or_money,
+        help="amount to ask for; without it, only the address is printed. May "
+        "be given in a currency (100EUR, '1000 NOK'): converted now, at the "
+        "mean of CoinGecko's and Coinbase's prices, rounded up",
+    )
+    _add_margin_args(s, receiving=True)
+    s.add_argument("--label", help="payee name for the wallet to show (BIP21 only)")
+    s.add_argument("--message", help="note for the wallet to show (BIP21 only)")
+    s.add_argument(
+        "--qr-out",
+        metavar="FILE",
+        type=_qr_path,
+        help="write a QR code to FILE (.png or .svg)",
+    )
+    s.add_argument(
+        "--qr-terminal", action="store_true", help="draw the QR code in the terminal"
+    )
+    s.add_argument(
+        "--reuse",
+        action="store_true",
+        help="accept handing out the same address again. Required on UTXO "
+        "chains (BTC, DASH, ZEC, ADA): swapsack has one receive address there, "
+        "and reusing it links your payments on-chain",
+    )
+    s.add_argument("--key", help="keystore HD key label (default: first)")
+    _add_price_check_args(s)
+    s.set_defaults(func=cmd_create_request)
 
     s = sub.add_parser("balance", help="show balances across supported chains")
     s.add_argument("--key")
@@ -5663,10 +5992,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument(
         "--amount",
-        type=_amount,
+        type=_amount_or_money,
         required=True,
-        help="amount to send, or 'max' to sweep",
+        help="amount to send, or 'max' to sweep. May be given in a currency "
+        "(100EUR, '1000 NOK'): converted at the mean of CoinGecko's and "
+        "Coinbase's prices, which must agree within 2%%",
     )
+    _add_margin_args(s, receiving=False)
     s.add_argument("--key", help="keystore HD key label (default: first)")
     s.add_argument("--confirm", action="store_true", help="actually broadcast")
     s.add_argument(
@@ -5750,6 +6082,33 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Options whose value may start with a minus sign (`--margin -2%`).
+_SIGNED_VALUE_OPTIONS = frozenset({"--margin", "--my-margin"})
+
+
+def _glue_signed_values(argv: list[str]) -> list[str]:
+    """Rewrite ``--margin -2%`` as ``--margin=-2%``.
+
+    argparse takes a word starting with '-' for an option unless it looks like
+    a plain negative number, which "-2%" does not, so it would answer
+    "expected one argument".
+    """
+    out: list[str] = []
+    words = iter(argv)
+    for word in words:
+        if word in _SIGNED_VALUE_OPTIONS:
+            value = next(words, None)
+            if value is not None and value.startswith("-"):
+                out.append(f"{word}={value}")
+                continue
+            out.append(word)
+            if value is not None:
+                out.append(value)
+            continue
+        out.append(word)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     # Shell tab-completion. argcomplete sets _ARGCOMPLETE only when the completion
@@ -5760,7 +6119,9 @@ def main(argv: list[str] | None = None) -> int:
         import argcomplete
 
         argcomplete.autocomplete(parser)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(
+        _glue_signed_values(sys.argv[1:] if argv is None else argv)
+    )
     if not getattr(args, "func", None):
         parser.print_help()
         return 1
