@@ -391,3 +391,180 @@ def test_coinbase_rates_requests_the_base(monkeypatch):
     assert rates.rates("BTC")["EUR"] == Decimal("42040.15")
     assert session.gets == ["https://api.coinbase.com/v2/exchange-rates"]
     assert session.kwargs[0]["params"] == {"currency": "BTC"}
+
+
+# --- more sources for a currency amount ---------------------------------------
+
+
+class _Json:
+    """A response with a status and a JSON body."""
+
+    headers: dict = {}
+
+    def __init__(self, body, status_code=200):
+        self._body = body
+        self.status_code = status_code
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def json(self):
+        return self._body
+
+
+PAPRIKA_BTC = {
+    "id": "btc-bitcoin",
+    "symbol": "BTC",
+    "last_updated": "2026-12-22T10:34:05Z",
+    "quotes": {"NOK": {"price": 452556.5217788301}},
+}
+
+
+def test_coinpaprika_ids_cover_every_priced_asset():
+    from swapsack.pricefeed import COINGECKO_IDS, COINPAPRIKA_IDS
+
+    assert set(COINPAPRIKA_IDS) == set(COINGECKO_IDS)
+    assert COINPAPRIKA_IDS["ETH-ARB"] == "eth-ethereum"
+    assert COINPAPRIKA_IDS["USDT-TRON"] == "usdt-tether"
+
+
+def test_parse_coinpaprika_price():
+    from decimal import Decimal
+
+    from swapsack.pricefeed import parse_coinpaprika_price
+
+    btc = "btc-bitcoin"
+    assert parse_coinpaprika_price(PAPRIKA_BTC, btc, "NOK") == Decimal(
+        "452556.5217788301"
+    )
+    assert parse_coinpaprika_price(PAPRIKA_BTC, btc, "EUR") is None
+    assert parse_coinpaprika_price({"error": "Invalid parameters"}, btc, "NOK") is None
+    junk = {"id": btc, "quotes": {"NOK": {"price": -1}}}
+    assert parse_coinpaprika_price(junk, btc, "NOK") is None
+    # Another coin's ticker is no price for this one.
+    assert parse_coinpaprika_price(PAPRIKA_BTC, "eth-ethereum", "NOK") is None
+
+
+def test_coinpaprika_requests_the_coin_and_quote():
+    from decimal import Decimal
+
+    from swapsack.pricefeed import CoinPaprikaRates
+
+    client = CoinPaprikaRates()
+    session = FakeSession(_Json(PAPRIKA_BTC))
+    client._session = session  # type: ignore[assignment]
+    assert client.price("btc-bitcoin", "nok") == Decimal("452556.5217788301")
+    assert session.gets == ["https://api.coinpaprika.com/v1/tickers/btc-bitcoin"]
+    assert session.kwargs[0]["params"] == {"quotes": "NOK"}
+
+
+def test_coinpaprika_other_errors_raise():
+    from swapsack.pricefeed import CoinPaprikaRates
+
+    client = CoinPaprikaRates()
+    client._session = FakeSession(_Json({"error": "not found"}, 404))  # type: ignore[assignment]
+    with pytest.raises(RuntimeError):
+        client.price("btc-bitcoin", "NOK")
+
+
+def test_coinpaprika_unknown_quote_is_no_price():
+    from swapsack.pricefeed import CoinPaprikaRates
+
+    client = CoinPaprikaRates()
+    client._session = FakeSession(_Json({"error": "Invalid parameters"}, 400))  # type: ignore[assignment]
+    assert client.price("btc-bitcoin", "XAU") is None
+
+
+GOLDAPI_XAU = {
+    "currency": "USD",
+    "name": "Gold",
+    "price": 3591.52002,
+    "symbol": "XAU",
+    "updatedAt": "2026-12-22T10:45:06Z",
+}
+
+
+def test_parse_goldapi_price():
+    from decimal import Decimal
+
+    from swapsack.pricefeed import parse_goldapi_price
+
+    assert parse_goldapi_price(GOLDAPI_XAU, "XAU") == Decimal("3591.52002")
+    assert parse_goldapi_price(GOLDAPI_XAU, "XAG") is None  # another metal
+    assert parse_goldapi_price({**GOLDAPI_XAU, "currency": "EUR"}, "XAU") is None
+    assert parse_goldapi_price({"error": "x"}, "XAU") is None
+    assert parse_goldapi_price({**GOLDAPI_XAU, "price": 0}, "XAU") is None
+    assert parse_goldapi_price({**GOLDAPI_XAU, "price": -5}, "XAU") is None
+    assert parse_goldapi_price([GOLDAPI_XAU], "XAU") is None
+
+
+def test_goldapi_requests_the_metal():
+    from decimal import Decimal
+
+    from swapsack.pricefeed import GoldApi
+
+    client = GoldApi()
+    session = FakeSession(_Json(GOLDAPI_XAU))
+    client._session = session  # type: ignore[assignment]
+    assert client.usd_price("xau") == Decimal("3591.52002")
+    assert session.gets == ["https://api.gold-api.com/price/XAU"]
+
+
+SWISSQUOTE_XAU = [
+    {
+        "topo": {"platform": "SwissquoteCapitalMarkets", "server": "Live7"},
+        "spreadProfilePrices": [
+            {"spreadProfile": "premium", "bid": 3590.0, "ask": 3591.0},
+            {"spreadProfile": "prime", "bid": 3590.2, "ask": 3590.8},
+        ],
+        "ts": 1797936000000,
+    }
+]
+
+
+def test_parse_swissquote_price_is_the_mid():
+    from decimal import Decimal
+
+    from swapsack.pricefeed import parse_swissquote_price
+
+    assert parse_swissquote_price(SWISSQUOTE_XAU) == Decimal("3590.5")
+    assert parse_swissquote_price([]) is None  # an instrument it does not quote
+    assert parse_swissquote_price([{"spreadProfilePrices": []}]) is None
+
+
+@pytest.mark.parametrize(
+    "prices",
+    [
+        {"bid": 3591.0, "ask": 3590.0},  # crossed
+        {"bid": 0, "ask": 3590.0},
+        {"bid": -1, "ask": 3590.0},
+        {"bid": 1.0, "ask": 7000.0},  # a spread no real quote has
+        {"bid": 3560.0, "ask": 3600.0},  # 1.1% wide: refused
+    ],
+)
+def test_parse_swissquote_price_refuses_bad_quotes(prices):
+    from swapsack.pricefeed import parse_swissquote_price
+
+    assert parse_swissquote_price([{"spreadProfilePrices": [prices]}]) is None
+
+
+def test_parse_swissquote_price_refuses_junk():
+    from swapsack.pricefeed import parse_swissquote_price
+
+    assert parse_swissquote_price({"bid": 1}) is None
+    assert parse_swissquote_price(["x"]) is None
+    assert parse_swissquote_price([{"spreadProfilePrices": ["x"]}]) is None
+
+
+def test_swissquote_requests_the_pair():
+    from swapsack.pricefeed import Swissquote
+
+    client = Swissquote()
+    session = FakeSession(_Json(SWISSQUOTE_XAU))
+    client._session = session  # type: ignore[assignment]
+    assert client.usd_price("XAG") is not None
+    assert session.gets == [
+        "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/"
+        "instrument/XAG/USD"
+    ]

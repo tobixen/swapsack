@@ -511,16 +511,26 @@ per request are not done yet.
 
 `--amount` on `create-request` and `send` may be given in a currency:
 `100EUR`, `'1000 NOK'`, `100,5NOK`, `1.5kNOK`. The unit must be an ISO 4217
-code, which includes troy ounces of gold and silver (`XAU`, `XAG`, also `XPT`
-and `XPD`): another crypto ticker (`10XLM`) is refused. The dot is always a
-decimal point, but `1,000`, `1.000` and `12.500` are refused, since they mean
-a thousand in some notations and one in others; `1.234 NOK` is fine. A suffix
-naming the asset itself (`0.003BTC`, `3mBTC`, `250µBTC`) also works. A
-currency takes the prefixes `k` and `M`, the asset `k`, `m` and `µ` (or `u`). It is converted at the mean of CoinGecko's and
-Coinbase's prices, and refused if they disagree by more than 2%. A `send`
-needs both prices; a request makes do with one, with a note. The amount is
-rounded in your favour: up for a request, down for a send. A request is priced
-when it is made: the URI carries a fixed crypto amount.
+code, which includes troy ounces of gold, silver, platinum and palladium
+(`XAU`, `XAG`, `XPT`, `XPD`): another crypto ticker (`10XLM`) is refused. The
+dot is always a decimal point, but `1,000`, `1.000` and `12.500` are refused,
+since they mean a thousand in some notations and one in others; `1.234 NOK` is
+fine. A suffix naming the asset itself (`0.003BTC`, `3mBTC`, `250µBTC`) also
+works. A currency takes the prefixes `k` and `M`, the asset `k`, `m` and `µ`
+(or `u`).
+
+It is converted at the mean of CoinGecko's, Coinbase's and CoinPaprika's
+prices, and refused if any two disagree by more than 2%. A `send` needs at
+least two prices; a request makes do with one, with a note. When only one
+source answers (CoinGecko's keyless rate limit is the usual reason),
+`send --accept-one-source` takes that one price; it is shown before the
+confirm, so the option needs the confirm answered at a terminal (not `--yes`,
+not piped). A metal is priced by CoinGecko where it can (XAU, XAG) and as a
+cross rate: Coinbase's USD price over gold-api.com's for the metal, and
+CoinPaprika's over Swissquote's. When only one metal source answers, the two
+USD prices make a single cross rate over it, which counts as one source. The
+amount is rounded in your favour: up for a request, down for a send. A request is priced when it is made: the URI carries a fixed
+crypto amount.
 
 Two margins, because the sign depends on the side you are on:
 

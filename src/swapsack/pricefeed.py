@@ -9,9 +9,11 @@ line".
 
 The one exception is an amount the user gives in a currency (``send --amount
 100EUR``, ``create-request``). There a price does decide what gets signed or
-asked for. For that, two independent sources (CoinGecko and Coinbase) must
-agree before the conversion is used (``payreq.combine_prices``), and the rate
-is shown before the confirmation.
+asked for. For that, CoinGecko, Coinbase and CoinPaprika are asked; a send
+needs at least two prices, and all of them must agree before the conversion
+is used (``payreq.combine_prices``), and the rate is shown before the
+confirmation. A precious metal (XAU, XAG, XPT, XPD) is priced as a cross rate
+too: a coin's USD price over the metal's from gold-api.com or Swissquote.
 
 Keyless (CoinGecko ``simple/price``). The pure helpers are kept free of I/O so
 they can be unit-tested against a recorded response.
@@ -380,3 +382,175 @@ class CoinbaseRates(HttpClient):
             return {}
         resp.raise_for_status()
         return parse_coinbase_rates(resp.json(), symbol.upper())
+
+
+# A third keyless source for a currency amount. With three, one that is
+# throttled or down (CoinGecko's keyless limit bites within a few requests)
+# still leaves the two a send needs.
+DEFAULT_COINPAPRIKA = "https://api.coinpaprika.com/v1"
+COINPAPRIKA = "CoinPaprika"
+
+# Wallet ASSET key -> CoinPaprika coin id, the same coins as COINGECKO_IDS.
+COINPAPRIKA_IDS: dict[str, str] = {
+    "BTC": "btc-bitcoin",
+    "ETH": "eth-ethereum",
+    "TRX": "trx-tron",
+    "LTC": "ltc-litecoin",
+    "DOGE": "doge-dogecoin",
+    "BCH": "bch-bitcoin-cash",
+    "DASH": "dash-dash",
+    "ZEC": "zec-zcash",
+    "RUNE": "rune-thorchain",
+    "BNB": "bnb-binance-coin",
+    "ATOM": "atom-cosmos",
+    "XRP": "xrp-xrp",
+    "ADA": "ada-cardano",
+    "ETH-ARB": "eth-ethereum",
+    "AVAX": "avax-avalanche",
+    "USDT-ETH": "usdt-tether",
+    "USDT-TRON": "usdt-tether",
+    "USDC-ETH": "usdc-usd-coin",
+    "USDC-AVAX": "usdc-usd-coin",
+    "USDT-AVAX": "usdt-tether",
+    "USDC-ARB": "usdc-usd-coin",
+    "USDT-BSC": "usdt-tether",
+    "USDC-BSC": "usdc-usd-coin",
+}
+
+
+def _positive(value: object) -> Decimal | None:
+    """``value`` as a positive finite Decimal, or None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() and number > 0 else None
+
+
+def parse_coinpaprika_price(
+    payload: object, coin_id: str, currency: str
+) -> Decimal | None:
+    """The price of ``coin_id`` in ``currency`` from a ``/tickers/<id>`` body.
+
+    None for an error body, another coin's ticker or a price that is not
+    positive.
+    """
+    if not isinstance(payload, dict) or payload.get("id") != coin_id:
+        return None
+    quotes = payload.get("quotes")
+    quote = quotes.get(currency.upper()) if isinstance(quotes, dict) else None
+    return _positive(quote.get("price")) if isinstance(quote, dict) else None
+
+
+class CoinPaprikaRates(HttpClient):
+    """Thin keyless client for CoinPaprika's tickers."""
+
+    source = COINPAPRIKA
+
+    def __init__(
+        self, base_url: str = DEFAULT_COINPAPRIKA, timeout: float = 10.0
+    ) -> None:
+        # No retries, for the same reason as PriceFeed.
+        super().__init__(timeout, retries=0)
+        self.base_url = base_url.rstrip("/")
+
+    def price(self, coin_id: str, currency: str) -> Decimal | None:
+        """The price of one ``coin_id`` in ``currency``; None if it has none."""
+        resp = self._get(
+            f"{self.base_url}/tickers/{coin_id}",
+            params={"quotes": currency.upper()},
+        )
+        if resp.status_code == 400:  # "Invalid parameters": an unknown quote
+            return None
+        resp.raise_for_status()
+        return parse_coinpaprika_price(resp.json(), coin_id, currency)
+
+
+# Troy ounces of precious metal, as ISO 4217 codes. Coinbase prices none of
+# them and CoinGecko only XAU and XAG, so a price in a metal is also taken as
+# a cross rate: a coin's USD price over the metal's, from the sources below.
+METALS = frozenset({"XAU", "XAG", "XPT", "XPD"})
+COINGECKO_METALS = frozenset({"XAU", "XAG"})
+
+DEFAULT_GOLDAPI = "https://api.gold-api.com"
+GOLDAPI = "gold-api.com"
+
+
+def parse_goldapi_price(payload: object, metal: str) -> Decimal | None:
+    """The USD price of one ounce of ``metal`` from a ``/price/<metal>`` body."""
+    if not isinstance(payload, dict):
+        return None
+    if str(payload.get("symbol", "")).upper() != metal.upper():
+        return None
+    if str(payload.get("currency", "")).upper() != "USD":
+        return None
+    return _positive(payload.get("price"))
+
+
+class GoldApi(HttpClient):
+    """Thin keyless client for gold-api.com: XAU, XAG, XPT and XPD in USD."""
+
+    source = GOLDAPI
+
+    def __init__(self, base_url: str = DEFAULT_GOLDAPI, timeout: float = 10.0) -> None:
+        super().__init__(timeout, retries=0)
+        self.base_url = base_url.rstrip("/")
+
+    def usd_price(self, metal: str) -> Decimal | None:
+        """USD per troy ounce of ``metal``, or None."""
+        resp = self._get(f"{self.base_url}/price/{metal.upper()}")
+        resp.raise_for_status()
+        return parse_goldapi_price(resp.json(), metal)
+
+
+DEFAULT_SWISSQUOTE = (
+    "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument"
+)
+SWISSQUOTE = "Swissquote"
+# A real XAU/USD quote is a few hundredths of a percent wide; one wider than
+# this is a broken or illiquid quote, and its mid is no price.
+MAX_SWISSQUOTE_SPREAD = Decimal("0.01")
+
+
+def parse_swissquote_price(payload: object) -> Decimal | None:
+    """The bid/ask mid of the first quote in a ``bboquotes`` body, or None.
+
+    The body lists one entry per trading platform, each with prices per
+    spread profile; an instrument Swissquote does not quote gives ``[]``.
+    """
+    if not isinstance(payload, list) or not payload:
+        return None
+    first = payload[0]
+    profiles = first.get("spreadProfilePrices") if isinstance(first, dict) else None
+    if not isinstance(profiles, list) or not profiles:
+        return None
+    best = profiles[0]
+    if not isinstance(best, dict):
+        return None
+    bid, ask = _positive(best.get("bid")), _positive(best.get("ask"))
+    if bid is None or ask is None or ask < bid:
+        return None
+    mid = (bid + ask) / 2
+    if (ask - bid) / mid > MAX_SWISSQUOTE_SPREAD:
+        return None
+    return mid
+
+
+class Swissquote(HttpClient):
+    """Thin keyless client for Swissquote's public forex quotes (XAU, XAG)."""
+
+    source = SWISSQUOTE
+
+    def __init__(
+        self, base_url: str = DEFAULT_SWISSQUOTE, timeout: float = 10.0
+    ) -> None:
+        super().__init__(timeout, retries=0)
+        self.base_url = base_url.rstrip("/")
+
+    def usd_price(self, metal: str) -> Decimal | None:
+        """USD per troy ounce of ``metal`` (the bid/ask mid), or None."""
+        resp = self._get(f"{self.base_url}/{metal.upper()}/USD")
+        resp.raise_for_status()
+        return parse_swissquote_price(resp.json())

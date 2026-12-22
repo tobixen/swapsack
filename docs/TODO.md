@@ -598,8 +598,17 @@ is required on the UTXO chains. The planned steps (owner, 2026-12-22):
    from that scan.
 
 Not done either: refusing a currency `--amount` together with `--yes` on
-`send`. The two-source check refuses a send whenever one of the sources is
-missing, which CoinGecko's keyless rate limit triggers within a few requests.
+`send`. With three price sources a throttled CoinGecko no longer blocks a
+send on its own; `--accept-one-source` (interactive only) covers the rest.
+
+### Price data age
+
+Only CoinGecko's prices are checked for age (`MAX_PRICE_AGE`). CoinPaprika's
+`last_updated`, gold-api.com's `updatedAt`, Swissquote's `ts` and Coinbase
+(which sends none) are taken as current. Several sources agreeing within 2%
+catches one frozen source; a lone one (a request, `--accept-one-source`, or a
+metal with a single metal source) is not caught. Needs a limit per source,
+and a weekend rule for the metals, whose markets close.
 
 ## Other known gaps
 

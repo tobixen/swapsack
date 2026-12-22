@@ -8333,9 +8333,6 @@ def test_create_request_qr_out_must_be_png_or_svg(name):
 
 
 class _FakeSource:
-    calls: list = []
-    fail = False
-
     def __init__(self, timeout=None):
         pass
 
@@ -8345,68 +8342,211 @@ class _FakeSource:
     def __exit__(self, *exc):
         return False
 
-    def spot(self, coin_ids, *, vs):
-        type(self).calls.append((tuple(coin_ids), vs))
-        if type(self).fail:
-            raise OSError("down")
-        return {cid: {v: 50000.3 for v in vs} for cid in coin_ids}
-
 
 @pytest.fixture
 def fake_sources(monkeypatch):
-    """Offline stand-ins for CoinGecko and Coinbase, recording what was asked."""
+    """Offline stand-ins for every price source, recording what was asked.
+
+    Each source answers from its dict; an exception in ``fail[name]`` is
+    raised instead.
+    """
     from swapsack import pricefeed
 
-    feed = type("Feed", (_FakeSource,), {"calls": [], "fail": False})
-    coinbase_calls: list = []
-    coinbase_rates: dict = {}
-    coinbase_error: list = []
+    asked: list = []
+    fail: dict = {}
+    gecko: dict = {}  # vs currency -> price of any coin
+    coinbase: dict = {}  # symbol -> {currency: rate}
+    paprika: dict = {}  # (coin id, currency) -> price
+    metals: dict = {"gold-api.com": {}, "Swissquote": {}}  # metal -> USD
+
+    def answer(name, *what):
+        asked.append((name, *what))
+        if name in fail:
+            raise fail[name]
+
+    class Feed(_FakeSource):
+        def spot(self, coin_ids, *, vs):
+            answer("CoinGecko", tuple(coin_ids), vs)
+            return {c: {v: gecko[v] for v in vs if v in gecko} for c in coin_ids}
 
     class Rates(_FakeSource):
         def rates(self, symbol):
-            coinbase_calls.append(symbol)
-            if coinbase_error:
-                raise coinbase_error[0]
-            return dict(coinbase_rates.get(symbol, {}))
+            answer("Coinbase", symbol)
+            return dict(coinbase.get(symbol, {}))
 
-    monkeypatch.setattr(pricefeed, "PriceFeed", feed)
+    class Paprika(_FakeSource):
+        def price(self, coin_id, currency):
+            answer("CoinPaprika", coin_id, currency.upper())
+            return paprika.get((coin_id, currency.upper()))
+
+    def metal_source(name):
+        class Metal(_FakeSource):
+            def usd_price(self, metal):
+                answer(name, metal.upper())
+                return metals[name].get(metal.upper())
+
+        return Metal
+
+    monkeypatch.setattr(pricefeed, "PriceFeed", Feed)
     monkeypatch.setattr(pricefeed, "CoinbaseRates", Rates)
+    monkeypatch.setattr(pricefeed, "CoinPaprikaRates", Paprika)
+    monkeypatch.setattr(pricefeed, "GoldApi", metal_source("gold-api.com"))
+    monkeypatch.setattr(pricefeed, "Swissquote", metal_source("Swissquote"))
     return SimpleNamespace(
-        feed=feed, coinbase=coinbase_calls, rates=coinbase_rates, error=coinbase_error
+        asked=asked,
+        fail=fail,
+        gecko=gecko,
+        coinbase=coinbase,
+        paprika=paprika,
+        metals=metals,
     )
 
 
-def test_fiat_prices_asks_both_sources(fake_sources):
-    fake_sources.rates["BTC"] = {"EUR": Decimal("50001")}
+def test_fiat_prices_asks_every_source(fake_sources):
+    fake_sources.gecko["eur"] = 50000.3
+    fake_sources.coinbase["BTC"] = {"EUR": Decimal("50001")}
+    fake_sources.paprika[("btc-bitcoin", "EUR")] = Decimal("50002")
     prices = cli._fiat_prices("BTC", "EUR")
     # The float from CoinGecko goes through str(), not binary expansion.
-    assert prices == {"CoinGecko": Decimal("50000.3"), "Coinbase": Decimal("50001")}
-    assert fake_sources.feed.calls == [(("bitcoin",), ("eur",))]
-    assert fake_sources.coinbase == ["BTC"]
+    assert prices == {
+        "CoinGecko": Decimal("50000.3"),
+        "Coinbase": Decimal("50001"),
+        "CoinPaprika": Decimal("50002"),
+    }
+    assert fake_sources.asked == [
+        ("CoinGecko", ("bitcoin",), ("eur",)),
+        ("Coinbase", "BTC"),
+        ("CoinPaprika", "btc-bitcoin", "EUR"),
+    ]
 
 
 @pytest.mark.parametrize(
-    ("asset", "symbol"), [("ETH-ARB", "ETH"), ("USDT-TRON", "USDT"), ("BTC", "BTC")]
+    ("asset", "symbol", "paprika_id"),
+    [
+        ("ETH-ARB", "ETH", "eth-ethereum"),
+        ("USDT-TRON", "USDT", "usdt-tether"),
+        ("BTC", "BTC", "btc-bitcoin"),
+    ],
 )
-def test_fiat_prices_maps_the_asset_to_a_coinbase_symbol(fake_sources, asset, symbol):
-    fake_sources.rates[symbol] = {"NOK": Decimal(7)}
+def test_fiat_prices_maps_the_asset_to_each_source(
+    fake_sources, asset, symbol, paprika_id
+):
+    fake_sources.gecko["nok"] = 7.0
+    fake_sources.coinbase[symbol] = {"NOK": Decimal(7)}
+    fake_sources.paprika[(paprika_id, "NOK")] = Decimal(7)
     prices = cli._fiat_prices(asset, "NOK")
-    assert fake_sources.coinbase == [symbol]
-    assert prices["Coinbase"] == Decimal(7)
-    assert "CoinGecko" in prices
+    assert set(prices) == {"CoinGecko", "Coinbase", "CoinPaprika"}
 
 
 def test_fiat_prices_drops_a_source_without_a_price(fake_sources, capsys):
     # Coinbase answers 400 for an unknown base, which rates() turns into {}.
+    fake_sources.gecko["eur"] = 50000.3
     assert set(cli._fiat_prices("BTC", "EUR")) == {"CoinGecko"}
 
 
 def test_fiat_prices_drops_a_failing_source_with_a_note(fake_sources, capsys):
-    fake_sources.error.append(OSError("refused"))
-    fake_sources.feed.fail = True
+    for name in ("CoinGecko", "Coinbase", "CoinPaprika"):
+        fake_sources.fail[name] = OSError("refused")
     assert cli._fiat_prices("BTC", "EUR") == {}
     err = capsys.readouterr().err
     assert "no CoinGecko price" in err and "no Coinbase price" in err
+    assert "no CoinPaprika price" in err
+
+
+def test_metal_prices_add_cross_rates(fake_sources):
+    # BTC in troy ounces of gold: CoinGecko quotes it directly; the others are
+    # the coin's USD price over the metal's, each crypto source paired with
+    # its own metal source.
+    fake_sources.gecko["xau"] = 13.9
+    fake_sources.coinbase["BTC"] = {"USD": Decimal(50000)}
+    fake_sources.paprika[("btc-bitcoin", "USD")] = Decimal(50010)
+    fake_sources.metals["gold-api.com"]["XAU"] = Decimal(3600)
+    fake_sources.metals["Swissquote"]["XAU"] = Decimal(3590)
+    prices = cli._fiat_prices("BTC", "XAU")
+    assert prices == {
+        "CoinGecko": Decimal("13.9"),
+        "Coinbase/gold-api.com": Decimal(50000) / Decimal(3600),
+        "CoinPaprika/Swissquote": Decimal(50010) / Decimal(3590),
+    }
+
+
+def test_one_metal_source_counts_once(fake_sources):
+    # No CoinGecko price for XPT, and here no Swissquote quote either. Two
+    # crosses over the same metal price would agree with each other whatever
+    # that price is, so they make one source: a send then needs
+    # --accept-one-source.
+    fake_sources.coinbase["BTC"] = {"USD": Decimal(50000)}
+    fake_sources.paprika[("btc-bitcoin", "USD")] = Decimal(50010)
+    fake_sources.metals["gold-api.com"]["XPT"] = Decimal(1250)
+    prices = cli._fiat_prices("BTC", "XPT")
+    assert prices == {"Coinbase+CoinPaprika/gold-api.com": Decimal("40.004")}
+    assert not [a for a in fake_sources.asked if a[0] == "CoinGecko"]
+
+
+def test_one_metal_source_needs_the_crypto_prices_to_agree(fake_sources, capsys):
+    fake_sources.coinbase["BTC"] = {"USD": Decimal(50000)}
+    fake_sources.paprika[("btc-bitcoin", "USD")] = Decimal(60000)
+    fake_sources.metals["gold-api.com"]["XPT"] = Decimal(1250)
+    assert cli._fiat_prices("BTC", "XPT") == {}
+    assert "disagree" in capsys.readouterr().err
+
+
+def test_one_metal_source_with_one_crypto_price(fake_sources):
+    fake_sources.paprika[("btc-bitcoin", "USD")] = Decimal(50000)
+    fake_sources.metals["Swissquote"]["XPT"] = Decimal(1250)
+    assert cli._fiat_prices("BTC", "XPT") == {"CoinPaprika/Swissquote": Decimal(40)}
+
+
+def test_metal_without_a_metal_price_has_only_coingecko(fake_sources, capsys):
+    fake_sources.gecko["xag"] = 1200.0
+    fake_sources.coinbase["BTC"] = {"USD": Decimal(50000)}
+    assert cli._fiat_prices("BTC", "XAG") == {"CoinGecko": Decimal("1200.0")}
+    assert "no XAG price" in capsys.readouterr().err
+
+
+@pytest.fixture
+def tty(monkeypatch):
+    """A terminal on stdin, as a human at the confirm has."""
+    monkeypatch.setattr(cli.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+
+
+def test_send_accept_one_source(send_spy, req_wallet, tty, capsys):
+    del req_wallet.prices["Coinbase"]
+    assert _send("--amount", "100EUR", "--accept-one-source") == 0
+    assert send_spy == [Decimal("0.002")]
+    assert "only CoinGecko" in capsys.readouterr().out
+
+
+def test_send_accept_one_source_needs_a_terminal(
+    send_spy, req_wallet, monkeypatch, capsys
+):
+    # `echo yes | swapsack send …` would answer the confirm unattended.
+    monkeypatch.setattr(cli.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    assert _send("--amount", "100EUR", "--accept-one-source") == 2
+    assert send_spy == []
+    assert req_wallet.asked == []
+    assert "terminal" in capsys.readouterr().err
+
+
+def test_send_in_gold(send_spy, req_wallet, capsys):
+    # 2 troy ounces at 13.9 XAU per BTC, rounded down for a send.
+    req_wallet.prices.clear()
+    req_wallet.prices.update(
+        {"CoinGecko": Decimal("13.9"), "Coinbase/gold-api.com": Decimal("13.95")}
+    )
+    assert _send("--amount", "2XAU") == 0
+    assert send_spy == [Decimal("0.14362657")]
+    out = capsys.readouterr().out
+    assert "XAU/BTC" in out and "Coinbase/gold-api.com" in out
+    assert req_wallet.asked == [("BTC", "XAU")]
+
+
+def test_send_accept_one_source_refuses_yes(send_spy, req_wallet, tty, capsys):
+    rc = _send("--amount", "100EUR", "--accept-one-source", "--yes")
+    assert rc == 2
+    assert send_spy == []
+    assert req_wallet.asked == []
+    assert "--yes" in capsys.readouterr().err
 
 
 def test_glue_signed_values():

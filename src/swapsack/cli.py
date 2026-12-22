@@ -582,35 +582,93 @@ class AmountProblem(ValueError):
 def _fiat_prices(asset_key: str, currency: str) -> dict[str, Decimal]:
     """``{source: price of one asset_key in currency}`` from every source that has one.
 
-    CoinGecko and Coinbase are asked independently; a source that fails or has
-    no price is left out with a note, and the caller decides how many it needs.
+    CoinGecko, Coinbase and CoinPaprika are asked independently; a source that
+    fails or has no price is left out with a note, and the caller decides how
+    many it needs. A precious metal (XAU, …) is priced by CoinGecko where it
+    can, and as a cross rate: Coinbase's and CoinPaprika's USD price over the
+    metal's, each paired with its own metal source. With one metal source
+    there is one cross rate, over the mean of the two USD prices (which must
+    agree): two crosses over the same metal price would agree with each
+    other whatever that price is, and pass for two sources.
     """
-    from swapsack.pricefeed import COINBASE, SOURCE, CoinbaseRates, PriceFeed
+    from swapsack import pricefeed as pf
+    from swapsack.payreq import PriceProblem, combine_prices
 
     errors = (*HTTP_ERRORS, OSError, KeyError, ValueError, TypeError, ArithmeticError)
-    prices: dict[str, Decimal] = {}
-    vs = currency.lower()
-    ref = _price_refs((asset_key,)).get(asset_key)
-    if ref is not None:
+    unit = currency.upper()
+    metal = unit in pf.METALS
+
+    def ask(name: str, fetch: Callable[[], Decimal | None]) -> Decimal | None:
         try:
-            with PriceFeed(timeout=5.0) as feed:
-                spot = feed.spot(list(ref.coin_ids), vs=(vs,))
-            prices[SOURCE] = Decimal(str(ref.price(spot, vs)))
+            return fetch()
         except errors as exc:
-            print(
-                f"note: no {SOURCE} price ({exc or type(exc).__name__})",
-                file=sys.stderr,
-            )
-    symbol = asset_key.split("-", 1)[0]
-    try:
-        with CoinbaseRates(timeout=5.0) as rates:
-            rate = rates.rates(symbol).get(currency.upper())
-        if rate is not None:
-            prices[COINBASE] = rate
-    except errors as exc:
-        print(
-            f"note: no {COINBASE} price ({exc or type(exc).__name__})", file=sys.stderr
-        )
+            reason = exc or type(exc).__name__
+            print(f"note: no {name} price ({reason})", file=sys.stderr)
+            return None
+
+    def gecko(vs: str) -> Decimal | None:
+        ref = _price_refs((asset_key,)).get(asset_key)
+        if ref is None:
+            return None
+        with pf.PriceFeed(timeout=5.0) as feed:
+            spot = feed.spot(list(ref.coin_ids), vs=(vs.lower(),))
+        return Decimal(str(ref.price(spot, vs.lower())))
+
+    def coinbase(vs: str) -> Decimal | None:
+        with pf.CoinbaseRates(timeout=5.0) as rates:
+            return rates.rates(asset_key.split("-", 1)[0]).get(vs)
+
+    def paprika(vs: str) -> Decimal | None:
+        coin_id = pf.COINPAPRIKA_IDS.get(asset_key)
+        if coin_id is None:
+            return None
+        with pf.CoinPaprikaRates(timeout=5.0) as client:
+            return client.price(coin_id, vs)
+
+    def metal_usd(client: type) -> Decimal | None:
+        with client(timeout=5.0) as source:
+            return source.usd_price(unit)
+
+    prices: dict[str, Decimal] = {}
+    if not metal or unit in pf.COINGECKO_METALS:
+        price = ask(pf.SOURCE, lambda: gecko(unit))
+        if price is not None:
+            prices[pf.SOURCE] = price
+    if not metal:
+        for name, fetch in ((pf.COINBASE, coinbase), (pf.COINPAPRIKA, paprika)):
+            price = ask(name, lambda fetch=fetch: fetch(unit))
+            if price is not None:
+                prices[name] = price
+        return prices
+    legs = {
+        name: ask(name, lambda client=client: metal_usd(client))
+        for name, client in ((pf.GOLDAPI, pf.GoldApi), (pf.SWISSQUOTE, pf.Swissquote))
+    }
+    legs = {name: usd for name, usd in legs.items() if usd is not None}
+    if not legs:
+        print(f"note: no {unit} price in USD from any metal source", file=sys.stderr)
+        return prices
+    usd = {
+        name: ask(name, lambda fetch=fetch: fetch("USD"))
+        for name, fetch in ((pf.COINBASE, coinbase), (pf.COINPAPRIKA, paprika))
+    }
+    usd = {name: price for name, price in usd.items() if price is not None}
+    if len(legs) == 2:
+        # Coinbase takes gold-api, CoinPaprika Swissquote: two crosses that
+        # share no price.
+        pairs = ((pf.COINBASE, pf.GOLDAPI), (pf.COINPAPRIKA, pf.SWISSQUOTE))
+        for name, leg in pairs:
+            if name in usd:
+                prices[f"{name}/{leg}"] = usd[name] / legs[leg]
+        return prices
+    ((leg, metal_price),) = legs.items()
+    if usd:
+        try:
+            coin_usd = combine_prices(usd, require=1)
+        except PriceProblem as exc:
+            print(f"note: no cross rate over {leg} ({exc})", file=sys.stderr)
+            return prices
+        prices[f"{'+'.join(usd)}/{leg}"] = coin_usd / metal_price
     return prices
 
 
@@ -682,7 +740,8 @@ def _resolve_amount(
             )
         prices = _fiat_prices(asset_key, spec.unit)
         try:
-            price = combine_prices(prices, require=1 if receiving else 2)
+            one_ok = receiving or getattr(args, "accept_one_source", False)
+            price = combine_prices(prices, require=1 if one_ok else 2)
         except PriceProblem as exc:
             raise AmountProblem(
                 f"cannot convert {described} to {asset_key}: {exc}"
@@ -1991,6 +2050,21 @@ def cmd_swap(args: argparse.Namespace) -> int:
 
 def cmd_send(args: argparse.Namespace) -> int:
     chain = ASSET[args.asset].split(".", 1)[0]
+    if getattr(args, "accept_one_source", False) and args.yes:
+        # One unchecked price deciding what gets signed needs a human to look
+        # at it before the confirm.
+        print(
+            "--accept-one-source needs the interactive confirm: drop --yes",
+            file=sys.stderr,
+        )
+        return 2
+    if getattr(args, "accept_one_source", False) and not sys.stdin.isatty():
+        # `echo yes | swapsack send …` would answer that confirm unattended.
+        print(
+            "--accept-one-source needs the confirm answered at a terminal",
+            file=sys.stderr,
+        )
+        return 2
     # Recipient sanity check once, before any keystore/network work — the
     # per-chain handlers each carried (or forgot) their own copy.
     problem = validate_destination_address(chain, args.address)
@@ -5722,7 +5796,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=_amount_or_money,
         help="amount to ask for; without it, only the address is printed. May "
         "be given in a currency (100EUR, '1000 NOK'): converted now, at the "
-        "mean of CoinGecko's and Coinbase's prices, rounded up",
+        "mean of the price sources (CoinGecko, Coinbase, CoinPaprika), "
+        "rounded up",
     )
     _add_margin_args(s, receiving=True)
     s.add_argument("--label", help="payee name for the wallet to show (BIP21 only)")
@@ -5995,10 +6070,17 @@ def build_parser() -> argparse.ArgumentParser:
         type=_amount_or_money,
         required=True,
         help="amount to send, or 'max' to sweep. May be given in a currency "
-        "(100EUR, '1000 NOK'): converted at the mean of CoinGecko's and "
-        "Coinbase's prices, which must agree within 2%%",
+        "(100EUR, '1000 NOK'): converted at the mean of CoinGecko's, "
+        "Coinbase's and CoinPaprika's prices; at least two must have one, and "
+        "all must agree within 2%%",
     )
     _add_margin_args(s, receiving=False)
+    s.add_argument(
+        "--accept-one-source",
+        action="store_true",
+        help="convert a currency --amount even if only one price source "
+        "answers (shown before the confirm; not with --yes)",
+    )
     s.add_argument("--key", help="keystore HD key label (default: first)")
     s.add_argument("--confirm", action="store_true", help="actually broadcast")
     s.add_argument(
