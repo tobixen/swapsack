@@ -285,6 +285,22 @@ def test_avax_native_send_gas_stays_at_ethereums_floor():
     assert AvaxAdapter().native_send_gas == NATIVE_SEND_GAS == 21_000
 
 
+def test_evm_fee_ceilings_per_chain():
+    """The ceiling is in the chain's own coin. AVAX is worth hundreds of times
+    less than ether, so Ethereum's 0.01 refused an ordinary token swap there
+    as soon as gas passed ~37 gwei, over a few cents."""
+    from swapsack.chains.arb import ArbAdapter
+    from swapsack.chains.bsc import BscAdapter
+    from swapsack.chains.eth import APPROVE_GAS, TOKEN_DEPOSIT_GAS, EthAdapter
+
+    assert EthAdapter.max_fee_wei == ArbAdapter.max_fee_wei == 10**16
+    assert BscAdapter.max_fee_wei == 10**16
+    assert AvaxAdapter.max_fee_wei == 10**18
+    token_swap_gas = APPROVE_GAS + TOKEN_DEPOSIT_GAS
+    assert token_swap_gas * 100 * 10**9 < AvaxAdapter.max_fee_wei
+    assert token_swap_gas * 100 * 10**9 > EthAdapter.max_fee_wei
+
+
 def test_avax_swaps_are_supported():
     """BSC stubs ``build_and_verify`` out because nothing trades it. AVAX must
     NOT inherit that stub — `AVAX.AVAX` is Available and unhalted."""

@@ -1168,6 +1168,15 @@ CLI_ARGV = [
 ]
 
 
+def test_cli_takes_the_fee_ceiling_from_the_adapter(monkeypatch):
+    from swapsack.chains.eth import EthAdapter
+
+    monkeypatch.setattr(EthAdapter, "max_fee_wei", 12345)
+    rc, prepared, _ = _run_cli(monkeypatch, CLI_ARGV)
+    assert rc == 0
+    assert any(p.endswith("exceeds limit 12345") for p in prepared.problems)
+
+
 def test_the_cli_path_builds_a_swap_the_gate_accepts(monkeypatch, capsys):
     rc, prepared, from_address = _run_cli(monkeypatch, CLI_ARGV)
     assert rc == 0

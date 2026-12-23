@@ -77,6 +77,9 @@ class AvaxAdapter(EthAdapter):
     # must not probe it for positions that cannot exist, and an LP op aimed at
     # Maya is refused up front with the right network named.
     lp_backends = ("thorchain",)
+    # 1 AVAX. Ethereum's 0.01 is worth hundreds of times less here, and refused
+    # a token swap (270k gas) above ~37 gwei; this allows ~3700.
+    max_fee_wei = 10**18
     token_suffix = "AVAX"  # balance label suffix, e.g. "USDC-AVAX"
     tracked_tokens = AVAX_TRACKED_TOKENS
     known_token_decimals = {  # noqa: RUF012 (mirrors EthAdapter's class attribute)

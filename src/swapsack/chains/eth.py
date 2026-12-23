@@ -608,6 +608,10 @@ class EthAdapter(HttpClient):
     # refunded — so a subclass on a chain that consumes more than the 21000
     # floor (an L2 billing L1 calldata) must raise this rather than inherit it.
     native_send_gas = NATIVE_SEND_GAS
+    # Sanity ceiling on a transaction's total gas cost (limit x max fee), in wei
+    # of the chain's OWN coin: 0.01 ETH. A subclass whose coin is worth far less
+    # must raise it, or ordinary gas prices are refused over a few cents.
+    max_fee_wei = 10**16
 
     def __init__(
         self,

@@ -1130,6 +1130,7 @@ ETH_RECIP = "0x1111111111111111111111111111111111111111"
 
 
 class _FakeEthSend:
+    max_fee_wei = 10**16
     # The send path now reads these off the adapter instead of hardcoding "ETH",
     # so a second EVM chain labels its own gas coin.
     chain = "ETH"
@@ -1185,6 +1186,67 @@ def test_send_eth_native_dry_run(monkeypatch):
     assert captured["recipient"] == ETH_RECIP
     assert captured["asset"] == "ETH.ETH"
     assert captured["amount"] == 100_000  # 0.001 ETH in 1e8 units
+
+
+def test_evm_paths_take_the_fee_ceiling_from_the_adapter(monkeypatch):
+    """One wei ceiling for every EVM chain is a different *value* on each: the
+    coins' prices differ by orders of magnitude, so the adapter owns it."""
+    import swapsack.cli as cli
+
+    captured = {}
+    adapter = _FakeEthSend(captured)
+    adapter.max_fee_wei = 12345
+    monkeypatch.setattr(cli, "_load_mnemonic", lambda args: ("mnemonic", ""))
+    monkeypatch.setitem(cli._EVM_ADAPTERS, "ETH", lambda args, passphrase="": adapter)
+    args = build_parser().parse_args(
+        ["send", ETH_RECIP, "--asset", "ETH", "--amount", "0.001"]
+    )
+    assert cli.cmd_send(args) == 0
+    assert captured["max_fee_wei"] == 12345
+
+    kwargs, _ = cli._eth_lp_build_kwargs(
+        SimpleNamespace(eth_gas=60000),
+        adapter,
+        None,
+        from_address=ETH_RECIP,
+        asset="ETH.ETH",
+        token_add=False,
+    )
+    assert kwargs["max_fee_wei"] == 12345
+    # No shared constant left for a call site to fall back on.
+    assert not hasattr(cli, "ETH_MAX_FEE_WEI")
+
+
+def test_evm_vault_swap_takes_the_fee_ceiling_from_the_adapter(monkeypatch):
+    """The THORChain path from an EVM token: the one that was refused on Avalanche."""
+    import contextlib
+
+    import swapsack.cli as cli
+    from swapsack.swap import SwapAborted
+
+    adapter = _FakeEthSend({})
+    adapter.max_fee_wei = 12345
+    captured = {}
+
+    def fake_prepare_swap(**kw):
+        captured.update(kw)
+        raise SwapAborted("captured")
+
+    monkeypatch.setattr(cli, "_load_mnemonic", lambda args: ("mnemonic", ""))
+    monkeypatch.setattr(cli, "_resolve_destination", lambda args, m, p="": "bc1qdest")
+    monkeypatch.setattr(
+        cli,
+        "_select_backend",
+        lambda args, **kw: SimpleNamespace(
+            executor="memo-deposit", client=contextlib.nullcontext()
+        ),
+    )
+    monkeypatch.setattr(cli, "prepare_swap", fake_prepare_swap)
+    args = build_parser().parse_args(
+        ["swap", "--from", "USDC-AVAX", "--to", "BTC", "--amount", "2"]
+    )
+    assert cli._swap_from_evm(args, lambda args, passphrase="": adapter) == 1
+    assert captured["max_fee_wei"] == 12345
 
 
 def test_send_eth_token_sweep_uses_full_balance(monkeypatch):
@@ -2488,6 +2550,8 @@ def test_swap_via_cow_gate_catches_inflated_quote_amount():
             return malicious_payload
 
     class FakeAdapter:
+        max_fee_wei = 10**16
+
         def __init__(self):
             self.approval_calls = []
 
@@ -2587,6 +2651,8 @@ class _FakeCowBackend:
 
 
 class _FakeEthAdapter:
+    max_fee_wei = 12345
+
     def __init__(self, receipt):
         self._receipt = receipt
         self.calls = []
@@ -2595,6 +2661,7 @@ class _FakeEthAdapter:
         return 0  # short -> an approval tx is built
 
     def build_and_verify_approvals(self, **k):
+        self.approvals_ceiling = k["max_fee_wei"]
         return _FakeApprovals()
 
     def sign(self, _built):
@@ -2662,6 +2729,7 @@ def test_cow_waits_for_approval_receipt_before_submitting(monkeypatch):
     # mined (the orderbook validates the allowance at placement).
     rc, adapter, client = _run_cow_confirm(monkeypatch, receipt={"status": "0x1"})
     assert rc == 0
+    assert adapter.approvals_ceiling == adapter.max_fee_wei
     assert client.submitted is not None
     # broadcast the approval, THEN wait, THEN sign+submit the order.
     assert [c for c in adapter.calls if c in ("broadcast", "sign_order")] == [
@@ -3567,6 +3635,7 @@ def test_default_fee_blocks_is_a_fast_target():
 
 
 class _FakeSymEth:
+    max_fee_wei = 10**16
     chain = "ETH"
     native_symbol = "ETH"  # mirrors the real adapter: the fee line reads this
 

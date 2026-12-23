@@ -84,7 +84,6 @@ DEFAULT_FEE_BLOCKS = 2
 # the UTXO registry below); the CLI reads them off the built adapter so it can
 # never scan or send change on a path that drifts from the adapter's own.
 BTC_RECEIVE_PATH = "m/84'/0'/0'/0/0"
-ETH_MAX_FEE_WEI = 10**16  # 0.01 ETH sanity ceiling on inbound gas
 MAX_FEE_HELP = (
     "max UTXO-chain fee in 1e-8 base units (BTC sats, DASH duffs; default "
     f"{DEFAULT_MAX_FEE}, or 50000000 = 0.5 ADA for ADA)"
@@ -2201,7 +2200,7 @@ def _send_evm(args: argparse.Namespace, adapter_factory) -> int:  # noqa: ANN001
             nonce=nonce,
             max_fee_per_gas=max_fee_per_gas,
             max_priority_fee_per_gas=max_priority_fee_per_gas,
-            max_fee_wei=ETH_MAX_FEE_WEI,
+            max_fee_wei=adapter.max_fee_wei,
         )
         print(f"send:    {amount / THORCHAIN_UNIT:.8f} {args.asset} to {recipient}")
         return _print_evm_fee_and_execute(prepared, adapter, args)
@@ -2990,7 +2989,7 @@ def _swap_from_evm(args: argparse.Namespace, adapter_factory) -> int:  # noqa: A
                     gas=args.eth_gas,
                     max_fee_per_gas=max_fee_per_gas,
                     max_priority_fee_per_gas=max_priority_fee_per_gas,
-                    max_fee_wei=ETH_MAX_FEE_WEI,
+                    max_fee_wei=adapter.max_fee_wei,
                 )
             except SwapAborted as exc:
                 print(f"ABORTED: {exc}", file=sys.stderr)
@@ -3117,7 +3116,7 @@ def _swap_via_chainflip_evm(
         nonce=nonce,
         max_fee_per_gas=max_fee_per_gas,
         max_priority_fee_per_gas=max_priority_fee_per_gas,
-        max_fee_wei=ETH_MAX_FEE_WEI,
+        max_fee_wei=adapter.max_fee_wei,
     )
 
     dest_unit = 10 ** dst[2]
@@ -3241,7 +3240,7 @@ def _swap_via_cow(
             nonce=nonce,
             max_fee_per_gas=max_fee_per_gas,
             max_priority_fee_per_gas=max_priority_fee_per_gas,
-            max_fee_wei=ETH_MAX_FEE_WEI,
+            max_fee_wei=adapter.max_fee_wei,
         )
         problems = problems + approvals.problems
 
@@ -4062,7 +4061,7 @@ def _eth_lp_build_kwargs(
         "gas": args.eth_gas,
         "max_fee_per_gas": max_fee_per_gas,
         "max_priority_fee_per_gas": max_priority_fee_per_gas,
-        "max_fee_wei": ETH_MAX_FEE_WEI,
+        "max_fee_wei": adapter.max_fee_wei,
     }
     if not token_add:
         return kwargs, 18

@@ -325,30 +325,16 @@ labels, not lookups.
   gate is all the evidence there is for that path.
 
   Two things worth knowing before the next EVM adapter, both learned here:
-  - **The per-chain surface is three adapter fields plus one shared constant,
-    and all four are silent when wrong**: chain id, token decimals,
-    `lp_backends` — and `ETH_MAX_FEE_WEI`, which is not per-chain at all and
-    is the entry below. Getting the chain id wrong emits a transaction that is
-    *valid on Ethereum mainnet* and pays real ETH to the same recipient.
+  - **The per-chain surface is four adapter fields, and all are silent when
+    wrong**: chain id, token decimals, `lp_backends` and `max_fee_wei` (the
+    gas-cost ceiling, in the chain's own coin; silent only when too high, as
+    too low refuses the transaction). Getting the chain id wrong
+    emits a transaction that is *valid on Ethereum mainnet* and pays real ETH
+    to the same recipient.
     Getting `lp_backends` wrong from a copy is the subtler one — ARB is
     Maya-only and AVAX is THORChain-only, the exact inverse — and it fails
     closed while naming the wrong network, which reads as a protocol problem
     rather than a typo.
-  - **`ETH_MAX_FEE_WEI` is one fixed wei ceiling across chains whose native
-    coin has wildly different value** (`cli.py:72`, applied at four call
-    sites; the check is in `verify.py`). A token swap burns
-    `APPROVE_GAS` 70000 + `TOKEN_DEPOSIT_GAS` 200000 = 270k gas against
-    `10**16` wei, so the gate refuses once `max_fee_per_gas` exceeds ~37 gwei.
-    On Ethereum that ceiling is ~€21 and generous; on Avalanche the same
-    number is ~€0.06, roughly **330× tighter in value**. It fails *closed*, so
-    no funds are at risk — but the message reads as a wallet bug rather than a
-    policy, on a path the README advertises. Not urgent: Avalanche's base fee
-    measured **0.082 gwei** on 2026-09-02 (`fetch_fees` returns `base*2 + tip`,
-    so ~2 gwei), needing a ~220× spike to bite. The fix is to make it an
-    `EthAdapter` class attribute overridden per chain and read from the
-    adapter at those four call sites, rather than imported as one module
-    constant — deliberately deferred because it touches the ETH and ARB money
-    paths, not only the new chain.
   - **ARB's raised `native_send_gas` is an L2 thing and must not be copied.**
     Arbitrum needs 30000 because an L2 bills the L1 calldata cost as extra gas
     consumed; Avalanche is an L1 and Ethereum's 21000 is the whole cost. The
