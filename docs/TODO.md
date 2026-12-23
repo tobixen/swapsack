@@ -521,8 +521,9 @@ under a per-report request cap). What is still open:
   of every probed address, at each network's Midgard it was probed on, one
   request or more each: a BTC wallet with many used addresses makes many,
   and a throttled walk marks the pools its address took part in incomplete
-  and says some may be missing. Midgard's `/v2/member` lists might be
-  cheaper, if they keep withdrawn pools (unchecked).
+  and says some may be missing (`--no-lp-withdrawn` skips the walk).
+  Midgard's `/v2/member` lists might be cheaper, if they keep withdrawn
+  pools (unchecked).
 - **The `history` side of the EUR-at-the-time work** is not done: the
   price store and sampler it needs (`pricecache.resolve`) now exist, so it is
   the column that remains.

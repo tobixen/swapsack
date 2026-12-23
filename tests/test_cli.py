@@ -8357,6 +8357,19 @@ def test_balance_probes_lp_through_the_real_report(monkeypatch, capsys):
     assert list(probed) == ["maya"] and "bc1qx" in probed["maya"]
 
 
+def test_balance_lp_yield_can_skip_the_withdrawn_search(monkeypatch, capsys):
+    """`--no-lp-withdrawn` keeps the probed addresses from Midgard: only the
+    open positions' own keys are asked about."""
+    import swapsack.cli as cli
+
+    _, handed = _lp_probing_balance(monkeypatch)
+    args = build_parser().parse_args(["balance", "--lp-yield", "--no-lp-withdrawn"])
+    assert not args.lp_withdrawn
+    assert build_parser().parse_args(["balance", "--lp-yield"]).lp_withdrawn
+    assert cli.cmd_balance(args) == 0
+    assert handed == [None]
+
+
 def test_lp_yield_marks_only_the_pools_a_truncated_walk_touched(monkeypatch):
     """One throttled walk costs the pools its address took part in, not every
     closed pool on the network, and the 'may be missing' note is said even

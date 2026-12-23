@@ -875,9 +875,14 @@ def cmd_balance(args: argparse.Namespace) -> int:
     protocol_addresses = _protocol_lp_addresses(mnemonic, passphrase)
     rows: list = []
     # (backend name, position, asset per RUNE/CACAO) for `--lp-yield`, and
-    # {backend name: addresses probed}, where it looks for withdrawn ones.
+    # {backend name: addresses probed}, where it looks for withdrawn ones
+    # unless `--no-lp-withdrawn` keeps those addresses from Midgard.
     found: list = []
-    probed: dict | None = {} if getattr(args, "lp_yield", False) else None
+    probed: dict | None = (
+        {}
+        if getattr(args, "lp_yield", False) and getattr(args, "lp_withdrawn", True)
+        else None
+    )
     try:
         for adapter in _wallet_adapters(args, passphrase):
             print(f" {adapter.chain}", end="", file=sys.stderr, flush=True)
@@ -1015,7 +1020,7 @@ def _lp_yield_lines(
     realised P/L. That is one walk per address per network (THORChain's and
     Maya's Midgard), telling each Midgard every address probed there: the
     node lookups already disclosed each of them, but one by one, not in one
-    burst to one service.
+    burst to one service. ``probed`` ``None`` (``--no-lp-withdrawn``) skips it.
     """
     from datetime import UTC, datetime, timedelta
 
@@ -6322,6 +6327,22 @@ def build_parser() -> argparse.ArgumentParser:
         "withdraws, fee yield net of price moves, value now, P/L since the "
         "first deposit in --unit, and flagged pool-wide days (losses, "
         "repricings). Asks the network's public Midgard for the history",
+    )
+    s.add_argument(
+        "--lp-withdrawn",
+        dest="lp_withdrawn",
+        action="store_true",
+        default=True,
+        help="with --lp-yield, also report fully withdrawn positions, found by "
+        "walking each probed address's history at THORChain's and Maya's "
+        "public Midgard; default on",
+    )
+    s.add_argument(
+        "--no-lp-withdrawn",
+        dest="lp_withdrawn",
+        action="store_false",
+        help="with --lp-yield, report open positions only: Midgard is asked "
+        "about their own keys, not about every address balance probed",
     )
     s.add_argument(
         "--max-price-requests",

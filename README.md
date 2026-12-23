@@ -139,8 +139,11 @@ zero: USDT-ETH, ETH-ARB, USDC-ARB, AVAX, USDC-AVAX, USDT-AVAX, BNB, DASH, RUNE
   address `balance` probed for positions and reports a pool whose units net
   to zero outside the open positions. That is one walk per address per
   network: an address probed on both THORChain and Maya (a BTC address, say)
-  is walked at both public Midgards, each of which sees every address
-  probed there, as the node already did one by one.
+  is walked at both public Midgards. **Privacy:** the node lookups already
+  disclose each address, but one by one; this hands each Midgard operator
+  every probed address in one burst, so they can see the addresses belong
+  together. `--no-lp-withdrawn` skips the walk: only the open positions'
+  own keys go to Midgard, and withdrawn positions are not reported.
 
 **Liquidity (experimental).** `add-liquidity` / `withdraw-liquidity` add or
 remove liquidity on a THORChain pool.  By adding liquidity one will earn a share of that pool's swap fees, but it's not without risks.  As of 2026-06-28 THORChain rejects new liquidity for all assets, probably due to a switch to protocol-owned liquidity (POL).  It's still possible to use `add-liquidity --backend maya`.

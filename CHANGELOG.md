@@ -68,7 +68,8 @@ automatically from git tags (PEP 440 / SemVer).
   older than 365 days cannot be priced there, and the P/L then says `n/a`
   rather than guessing. Fully withdrawn positions get a block too, found in
   the Midgard history of the wallet's addresses: the span they were held,
-  the fee yield over it and the realised P/L.
+  the fee yield over it and the realised P/L. `--no-lp-withdrawn` skips that
+  search, which shows each Midgard all the probed addresses at once.
 
 - **Cardano (ADA) wallet.** `address` and `balance` show ADA, and it can
   now be sent, swept, swapped from and added as liquidity, through Maya (the
