@@ -5690,6 +5690,107 @@ def test_bump_of_a_plain_send_says_nothing_about_swaps(monkeypatch, capsys):
     assert "refund" not in combined.lower()
 
 
+def test_bump_shows_the_destination_it_reads_out_of_the_memo(monkeypatch, capsys):
+    import swapsack.cli as cli
+
+    _bump_adapter(monkeypatch)
+    args = build_parser().parse_args(["bump", "cc" * 32])
+    assert cli.cmd_bump(args) == 0
+    out = capsys.readouterr().out
+    assert "0x1111111111111111111111111111111111111111" in out
+    assert "--dest" in out  # and how to have the gate check it
+
+
+def test_bump_with_the_right_dest_goes_ahead(monkeypatch, capsys):
+    import swapsack.cli as cli
+
+    broadcast, _ = _bump_adapter(monkeypatch)
+    args = build_parser().parse_args(
+        [
+            "bump",
+            "cc" * 32,
+            "--dest",
+            "0x1111111111111111111111111111111111111111",
+            "--confirm",
+            "--yes",
+        ]
+    )
+    assert cli.cmd_bump(args) == 0
+    assert len(broadcast) == 1
+
+
+def test_bump_with_the_wrong_dest_broadcasts_nothing(monkeypatch, capsys):
+    import swapsack.cli as cli
+
+    broadcast, _ = _bump_adapter(monkeypatch)
+    args = build_parser().parse_args(
+        [
+            "bump",
+            "cc" * 32,
+            "--dest",
+            "0x2222222222222222222222222222222222222222",
+            "--confirm",
+            "--yes",
+        ]
+    )
+    assert cli.cmd_bump(args) != 0
+    assert broadcast == []
+    assert "destination" in "".join(capsys.readouterr()).lower()
+
+
+def test_bump_refuses_an_empty_dest(monkeypatch, capsys):
+    """`--dest "$ADDR"` with ADDR unset must not silently skip the check."""
+    import swapsack.cli as cli
+
+    broadcast, _ = _bump_adapter(monkeypatch)
+    for empty in ("", "  "):
+        args = build_parser().parse_args(
+            ["bump", "cc" * 32, "--dest", empty, "--confirm", "--yes"]
+        )
+        assert cli.cmd_bump(args) != 0
+        assert "--dest" in capsys.readouterr().err
+    assert broadcast == []
+
+
+def test_bump_summary_says_whether_the_dest_matched(monkeypatch, capsys):
+    """The dest line is printed before the refusal: it must not read as a pass."""
+    import swapsack.cli as cli
+
+    _bump_adapter(monkeypatch)
+    wrong = "0x2222222222222222222222222222222222222222"
+    args = build_parser().parse_args(["bump", "cc" * 32, "--dest", wrong])
+    cli.cmd_bump(args)
+    dest_line = next(
+        line for line in capsys.readouterr().out.splitlines() if "dest:" in line
+    )
+    assert wrong in dest_line
+    assert "does not" in dest_line.lower()
+
+    right = "0x1111111111111111111111111111111111111111"
+    args = build_parser().parse_args(["bump", "cc" * 32, "--dest", right])
+    assert cli.cmd_bump(args) == 0
+    dest_line = next(
+        line for line in capsys.readouterr().out.splitlines() if "dest:" in line
+    )
+    assert "does not" not in dest_line.lower()
+
+
+def test_bump_of_a_plain_send_shows_the_dest_check(monkeypatch, capsys):
+    import swapsack.cli as cli
+
+    broadcast, _ = _bump_adapter(monkeypatch, memo=False)
+    wrong = "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"
+    args = build_parser().parse_args(
+        ["bump", "cc" * 32, "--dest", wrong, "--confirm", "--yes"]
+    )
+    assert cli.cmd_bump(args) != 0
+    assert broadcast == []
+    dest_line = next(
+        line for line in capsys.readouterr().out.splitlines() if "dest:" in line
+    )
+    assert wrong in dest_line and "does not" in dest_line.lower()
+
+
 def test_bump_refuses_a_confirmed_transaction(monkeypatch, capsys):
     import swapsack.cli as cli
 

@@ -2526,6 +2526,10 @@ def cmd_bump(args: argparse.Namespace) -> int:
     """
     from swapsack.chains.rbf import NotReplaceable, plan_replacement
 
+    if args.dest is not None and not args.dest.strip():
+        # `--dest "$ADDR"` with ADDR unset: refuse rather than skip the check.
+        print("ABORTED: --dest is empty — nothing to check against.", file=sys.stderr)
+        return 2
     mnemonic, passphrase = _load_mnemonic(args)
     with _btc_adapter(args, passphrase) as adapter:
         tx = adapter.fetch_tx(args.txid)
@@ -2560,6 +2564,7 @@ def cmd_bump(args: argparse.Namespace) -> int:
             replacement=replacement,
             now=int(time.time()),
             max_fee=args.max_fee,
+            destination=args.dest or "",
         )
         _print_bump(args, replacement, extra_fee)
         return _confirm_and_execute(prepared, adapter, args)
@@ -2589,6 +2594,36 @@ def _bump_cpfp_surcharge(adapter, replacement, fee_rate: float) -> int:  # noqa:
         raise NotReplaceable(f"cannot price this transaction's inputs: {exc}") from exc
 
 
+def _bump_destination_line(args: argparse.Namespace, replacement) -> str:  # noqa: ANN001
+    """Where the bump pays out, and whether that is the ``--dest`` asked for.
+
+    Printed before the gate's verdict, so with ``--dest`` it says the outcome
+    itself rather than reading as a pass.
+    """
+    if args.dest:
+        from swapsack.chains.utxo import destination_problem
+
+        swap = replacement.memo is not None
+        if destination_problem(args.dest, replacement):
+            what = "the memo does not name it" if swap else "this send does not pay it"
+            return f"{args.dest} (--dest; {what} — refused)"
+        what = "the memo names it" if swap else "it is the recipient"
+        return f"{args.dest} (--dest; {what})"
+    from swapsack.verify import is_vault_swap_payload, swap_memo_destination
+
+    memo = replacement.memo
+
+    vault_swap = is_vault_swap_payload(memo)
+    if vault_swap is not None:
+        named = "0x" + vault_swap.destination.hex()
+    else:
+        try:
+            named = swap_memo_destination(memo.decode()) or "(none found)"
+        except UnicodeDecodeError:
+            named = "(unreadable)"
+    return f"{named} (read from the memo; --dest has the gate check it)"
+
+
 def _print_bump(args: argparse.Namespace, replacement, extra_fee: int) -> None:  # noqa: ANN001
     """Show what changes and — more importantly — what does not."""
     kind = "swap deposit" if replacement.memo is not None else "send"
@@ -2599,6 +2634,8 @@ def _print_bump(args: argparse.Namespace, replacement, extra_fee: int) -> None: 
             print(f"  memo:  {replacement.memo.decode()} (unchanged)")
         except UnicodeDecodeError:
             print(f"  memo:  {replacement.memo.hex()} (binary, unchanged)")
+    if replacement.memo is not None or args.dest:
+        print(f"  dest:  {_bump_destination_line(args, replacement)}")
     print(
         f"  change: {replacement.change + replacement.bump} -> "
         f"{replacement.change} sats to {replacement.change_address}"
@@ -6605,6 +6642,12 @@ def build_parser() -> argparse.ArgumentParser:
         "do not signal RBF.",
     )
     s.add_argument("txid", help="the unconfirmed transaction to replace")
+    s.add_argument(
+        "--dest",
+        help="the address the transaction must pay: a swap deposit's memo is "
+        "parsed and must name exactly this payout address, a plain send must "
+        "pay it. Refused otherwise; unchecked when omitted",
+    )
     rate = s.add_mutually_exclusive_group()
     rate.add_argument(
         "--fee-rate",

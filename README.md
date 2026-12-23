@@ -476,6 +476,14 @@ Zcash's transparent spends do not signal RBF; on both, child-pays-for-parent
 not re-quote it: the memo still carries the min-out limit it was quoted at, so a
 market that moved on refunds rather than fills.
 
+The quote that named the swap's payout address is gone by the time you bump,
+so the summary shows the destination read back out of the memo. Pass
+`--dest <address>` to have the gate check it: the memo is parsed (a
+Chainflip payload decoded; its destination field only holds a `0x` EVM
+address) and must name exactly that address, or for a plain send the
+recipient must be it — anything else, an empty `--dest` included, is refused
+before signing. The summary's `dest:` line says whether it matched.
+
 **Shell tab-completion** (via argcomplete) for commands, subcommands and
 options should need no setup at all: the install ships a completion file into
 `<prefix>/share/bash-completion/completions/swapsack` (and

@@ -996,3 +996,78 @@ def test_an_expired_plan_is_caught():
 def test_the_op_return_must_be_the_payload_we_planned():
     # Plan says one thing, transaction carries another.
     assert any("memo" in p for p in _gate(outputs=_vault_outputs(_payload(retry=50))))
+
+
+# --- reading the payout destination back out of a memo (fee bumps) ----------
+#
+# A bump rebuilds a deposit from the chain, long after the quote that named the
+# destination is gone. `--dest` lets the gate check it again, and that check
+# has to *parse* the memo: the substring test the first spend uses would pass a
+# truncated or prefix-only address typed by hand.
+
+from swapsack.verify import memo_names_destination, swap_memo_destination  # noqa: E402
+
+DEST_ETH = "0x1111111111111111111111111111111111111111"
+
+
+def test_swap_memo_destination_reads_the_third_field():
+    assert swap_memo_destination(f"=:ETH.ETH:{DEST_ETH}:0/1/0") == DEST_ETH
+    assert swap_memo_destination(f"=:ETH.ETH:{DEST_ETH}") == DEST_ETH
+    assert swap_memo_destination(f"SWAP:e:{DEST_ETH}:123") == DEST_ETH
+    assert swap_memo_destination(f"s:e:{DEST_ETH}:123") == DEST_ETH
+
+
+def test_swap_memo_destination_drops_a_refund_address():
+    assert swap_memo_destination(f"=:e:{DEST_ETH}/bc1qrefund:0") == DEST_ETH
+
+
+def test_swap_memo_destination_is_none_for_anything_but_a_swap():
+    assert swap_memo_destination("+:BTC.BTC:thor1abc") is None
+    assert swap_memo_destination("=:ETH.ETH") is None
+    assert swap_memo_destination("=:ETH.ETH::0") is None
+    assert swap_memo_destination("hello") is None
+
+
+def test_memo_names_destination_exactly():
+    memo = f"=:ETH.ETH:{DEST_ETH}:0/1/0"
+    assert memo_names_destination(DEST_ETH, memo)
+    assert memo_names_destination(DEST_ETH, memo.encode())  # OP_RETURN bytes
+
+
+def test_memo_names_destination_refuses_a_prefix():
+    # memo_pays_destination would take these: a substring is enough for it.
+    memo = f"=:ETH.ETH:{DEST_ETH}:0/1/0"
+    assert memo_pays_destination("0x1111", memo)
+    assert not memo_names_destination("0x1111", memo)
+    assert not memo_names_destination("", memo)
+
+
+def test_memo_names_destination_case_folds_only_evm_hex():
+    assert memo_names_destination(
+        DEST_ETH.upper().replace("0X", "0x"), f"=:e:{DEST_ETH}"
+    )
+    memo = "=:b:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh:0"
+    assert not memo_names_destination(
+        "BC1QXY2KGDYGJRSQTZQ2N0YRF2493P83KKFJHX0WLH", memo
+    )
+
+
+def test_memo_names_destination_reads_a_chainflip_payload():
+    dest = "0x" + CF_DEST20.hex()
+    assert memo_names_destination(dest, _payload())
+    assert not memo_names_destination(dest, _payload(dest=b"\x01" * 20))
+    assert not memo_names_destination("0xdead", _payload())
+    # A same-length blob that is not Chainflip's format names nobody.
+    assert not memo_names_destination(dest, _payload(version=2))
+
+
+def test_memo_names_destination_takes_only_evm_hex_for_a_chainflip_payload():
+    # The payload's destination is a fixed 20 bytes: no real non-EVM address
+    # fits, so a 20-character string that happens to equal them is no match.
+    raw = b"A" * 20
+    assert not memo_names_destination(raw.decode(), _payload(dest=raw))
+    assert memo_names_destination("0x" + raw.hex(), _payload(dest=raw))
+
+
+def test_memo_names_destination_refuses_unreadable_bytes():
+    assert not memo_names_destination(DEST_ETH, b"\xff\xfe" + DEST_ETH.encode())

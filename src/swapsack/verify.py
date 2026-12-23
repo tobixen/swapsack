@@ -48,6 +48,67 @@ def memo_pays_destination(destination: str, memo: str | bytes) -> bool:
     return False
 
 
+# The spellings THORChain and Maya accept for the swap command (`=` is what
+# their quotes return).
+_SWAP_MEMO_COMMANDS = frozenset({"=", "s", "swap"})
+
+
+def swap_memo_destination(memo: str) -> str | None:
+    """The payout address a THORChain/Maya swap memo names, or None.
+
+    ``SWAP:ASSET:DEST[/REFUND]:LIMIT…`` — the third field, without the optional
+    refund address. None for anything that is not a swap memo or has no
+    destination, so a caller can refuse rather than guess.
+    """
+    fields = memo.split(":")
+    if len(fields) < 3 or fields[0].lower() not in _SWAP_MEMO_COMMANDS:
+        return None
+    return fields[2].split("/", 1)[0] or None
+
+
+def memo_names_destination(destination: str, memo: str | bytes) -> bool:
+    """Whether ``memo``, parsed back, pays exactly ``destination``.
+
+    The strict sibling of :func:`memo_pays_destination`, for a memo read back
+    off the chain rather than one a quote just returned: the destination is
+    *parsed out* and compared whole, so a prefix or any other substring of the
+    memo does not pass. Case is significant except for EVM hex (``0x…``).
+
+    ``memo`` may be the raw OP_RETURN bytes. A Chainflip vault-swap payload is
+    decoded and its destination compared with ``destination`` as a 20-byte
+    EVM address: that field is fixed at 20 bytes, so only a ``0x`` EVM
+    ``destination`` can match one. Bytes that are neither UTF-8 nor
+    Chainflip's format name nobody. An empty ``destination`` is refused:
+    this is only ever asked when there is something to check.
+    """
+    if not destination:
+        return False
+    if isinstance(memo, bytes):
+        vault_swap = is_vault_swap_payload(memo)
+        if vault_swap is not None:
+            return vault_swap.destination == _evm_address_bytes(destination)
+        try:
+            memo = memo.decode()
+        except UnicodeDecodeError:
+            return False
+    named = swap_memo_destination(memo)
+    if named is None:
+        return False
+    if destination.lower().startswith("0x"):
+        return named.lower() == destination.lower()
+    return named == destination
+
+
+def _evm_address_bytes(destination: str) -> bytes | None:
+    """``destination`` as the 20 bytes of an EVM address, or None if it is not one."""
+    if not (destination.lower().startswith("0x") and len(destination) == 42):
+        return None
+    try:
+        return bytes.fromhex(destination[2:])
+    except ValueError:
+        return None
+
+
 @dataclasses.dataclass(frozen=True)
 class TxOutput:
     """One output of a Bitcoin transaction.

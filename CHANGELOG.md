@@ -24,6 +24,12 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Added
 
+- **`bump --dest <address>`: re-check where a bumped swap pays out.** The
+  memo of the deposit being replaced is parsed back (a Chainflip payload
+  decoded, which only names `0x` EVM addresses) and must name exactly that
+  address — a plain send must pay it — or the replacement is refused before
+  signing. Without `--dest` the summary
+  now shows the destination the memo names.
 - **`create-request`: payment requests and QR codes.** Prints your receive
   address for `--asset`, or with `--amount` a BIP21 (BTC, DASH, ZEC) or
   EIP-681 (native ETH, ETH-ARB, AVAX, BNB) payment URI, optionally with

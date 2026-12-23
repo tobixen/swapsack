@@ -39,6 +39,7 @@ from swapsack.verify import (
     SendPlan,
     SwapPlan,
     TxOutput,
+    memo_names_destination,
     verify_btc_send,
     verify_btc_swap,
 )
@@ -88,6 +89,25 @@ def extract_outputs(tx: Transaction) -> list[TxOutput]:
         else:
             outputs.append(TxOutput(address=o.address, value=o.value))
     return outputs
+
+
+def destination_problem(destination: str, replacement: Replacement) -> str | None:
+    """Why ``replacement`` does not pay ``destination``, or None if it does.
+
+    A swap deposit's memo is parsed and must name exactly that address
+    (:func:`~swapsack.verify.memo_names_destination`); a plain send must pay
+    it as its recipient.
+    """
+    if replacement.memo is None:
+        if replacement.recipient != destination:
+            return (
+                f"this send pays {replacement.recipient}, not the destination "
+                f"{destination}"
+            )
+        return None
+    if not memo_names_destination(destination, replacement.memo):
+        return f"the memo does not pay the destination {destination}"
+    return None
 
 
 class UtxoTxBuilder(GatedTxBuilder):
@@ -248,17 +268,22 @@ class UtxoTxBuilder(GatedTxBuilder):
         replacement: Replacement,
         now: int,
         max_fee: int,
+        destination: str = "",
     ) -> Prepared:
         """Build + gate a fee bump, through the same gate a first spend passes.
 
         The plan is reconstructed from the original transaction's own outputs,
         so the gate cannot re-derive the *intent* — the quote that authorised
-        the deposit is long gone, and its destination is inside a memo this does
-        not parse. What it does prove is that the rebuild did not drift: same
-        vault/recipient, same amount, byte-identical memo, change still ours,
-        and the raised fee still inside ``--max-fee``. That is the whole risk a
-        replacement adds over the original, which passed the full gate when it
-        was built.
+        the deposit is long gone. What it does prove is that the rebuild did
+        not drift: same vault/recipient, same amount, byte-identical memo,
+        change still ours, and the raised fee still inside ``--max-fee``. That
+        is the whole risk a replacement adds over the original, which passed
+        the full gate when it was built.
+
+        ``destination`` (the CLI's ``--dest``) puts part of the intent back: the
+        memo is parsed and must pay exactly that address
+        (:func:`~swapsack.verify.memo_names_destination`); for a plain send it
+        must be the recipient. Empty skips the check, as before.
         """
         built = self.build_replacement(mnemonic=mnemonic, replacement=replacement)
         owned = {replacement.change_address} | {u.address for u in replacement.inputs}
@@ -311,6 +336,8 @@ class UtxoTxBuilder(GatedTxBuilder):
             problems.append(
                 f"replacement pays {real_fee} sats in fee, not the planned {built.fee}"
             )
+        if destination and (problem := destination_problem(destination, replacement)):
+            problems.append(problem)
         return Prepared(quote=None, built=built, plan=plan, problems=problems)
 
     def sign(self, built: BuiltSwap) -> list[str]:

@@ -154,14 +154,14 @@ knowingly shipped with.
 - **Only the one-recipient-plus-change shape** this wallet builds is
   recognised; anything else is refused rather than guessed at. Fine while the
   wallet is the only thing creating these transactions.
-- **The gate cannot re-check the swap's intent.** It verifies the rebuild did
-  not drift from the original's own outputs — same vault, same amount,
-  byte-identical memo, change still ours, fee inside `--max-fee` — but the
-  quote that authorised the deposit is gone by then, and the destination lives
-  inside a memo `bump` does not parse. So a bump inherits the original's
-  correctness. Parsing the memo back into a destination check
-  (`memo_pays_destination`) would close this for text memos; Chainflip's binary
-  payload already has `decode_vault_swap_payload`.
+- **The gate re-checks the destination only on request.** It verifies the
+  rebuild did not drift from the original's own outputs — same vault, same
+  amount, byte-identical memo, change still ours, fee inside `--max-fee` — but
+  the quote that authorised the deposit is gone by then. `--dest` puts the
+  payout address back (`memo_names_destination` parses the memo, or decodes a
+  Chainflip payload); without it a bump inherits the original's correctness
+  and only shows the destination for the user to eyeball. The rest of the
+  quote — asset, min-out limit — is still not re-checked.
 - **No `--force` past the BIP125 relay floor**, and no attempt to check
   Bitcoin's other replacement rules (notably rule 2: the replacement must not
   add new unconfirmed inputs — we never do — and rule 5: at most 100

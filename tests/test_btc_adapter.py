@@ -936,6 +936,64 @@ def test_replacement_of_a_plain_send_is_gated_as_a_send():
     ]
 
 
+def test_replacement_checks_the_destination_it_is_given():
+    """`--dest` re-binds the payout the quote named, by parsing the memo back."""
+    a, plan, _ = _plan_bump()
+    prepared = a.build_and_verify_replacement(
+        mnemonic=MNEMONIC,
+        replacement=plan,
+        now=1_700_000_000,
+        max_fee=50_000,
+        destination="0x1111111111111111111111111111111111111111",
+    )
+    assert prepared.problems == []
+
+
+def test_replacement_is_refused_when_the_memo_pays_someone_else():
+    a, plan, _ = _plan_bump()
+    prepared = a.build_and_verify_replacement(
+        mnemonic=MNEMONIC,
+        replacement=plan,
+        now=1_700_000_000,
+        max_fee=50_000,
+        destination="0x2222222222222222222222222222222222222222",
+    )
+    assert any("destination" in p for p in prepared.problems)
+
+
+def test_replacement_destination_check_wants_the_whole_address():
+    """A prefix is a substring of the memo, but it is not the destination."""
+    a, plan, _ = _plan_bump()
+    prepared = a.build_and_verify_replacement(
+        mnemonic=MNEMONIC,
+        replacement=plan,
+        now=1_700_000_000,
+        max_fee=50_000,
+        destination="0x1111",
+    )
+    assert any("destination" in p for p in prepared.problems)
+
+
+def test_replacement_of_a_plain_send_checks_the_destination_as_the_payee():
+    a, plan, _ = _plan_bump(memo=None)
+    ok = a.build_and_verify_replacement(
+        mnemonic=MNEMONIC,
+        replacement=plan,
+        now=1_700_000_000,
+        max_fee=50_000,
+        destination=VAULT,
+    )
+    assert ok.problems == []
+    wrong = a.build_and_verify_replacement(
+        mnemonic=MNEMONIC,
+        replacement=plan,
+        now=1_700_000_000,
+        max_fee=50_000,
+        destination="bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
+    )
+    assert any("destination" in p for p in wrong.problems)
+
+
 def test_replacement_is_refused_when_it_blows_past_max_fee():
     """--max-fee guards the bump exactly as it guards the original spend."""
     a, plan, _ = _plan_bump()
