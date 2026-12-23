@@ -7870,6 +7870,23 @@ def test_report_liquidity_hands_over_the_positions_it_found(capsys):
     assert ratio == _FakePool.asset_per_protocol
 
 
+def test_report_liquidity_tells_which_addresses_it_probed(capsys):
+    """A fully withdrawn position answers no node probe, so `--lp-yield`
+    searches Midgard under the same addresses for one."""
+    import swapsack.cli as cli
+
+    probed: dict = {}
+    cli._report_liquidity(
+        [_FakeLpBackend("maya", _FakeLpClient({}))],
+        USDC_POOL,
+        (EVM_ADDRESS,),
+        {"maya": PROTOCOL_ADDRESS},
+        [],
+        probed=probed,
+    )
+    assert probed == {"maya": {EVM_ADDRESS: None, PROTOCOL_ADDRESS: None}}
+
+
 def test_balance_offers_lp_yield():
     args = build_parser().parse_args(["balance", "--lp-yield"])
     assert args.lp_yield
@@ -8107,6 +8124,154 @@ def test_lp_yield_survives_a_dead_midgard(monkeypatch, capsys):
     assert any("unavailable" in line for line in lines)
 
 
+class _WalkingMidgard(_FakeMidgard):
+    """Answers a whole-history walk (no ``pool``) with ``walk[address]``."""
+
+    def __init__(self, history, depths, walk):
+        super().__init__(history, depths)
+        self.walk = walk
+
+    def lp_actions(self, address, pool=None):
+        if pool is not None:
+            return super().lp_actions(address, pool)
+        from swapsack.midgard import LpHistory
+
+        self.asked.append(("walk", address))
+        return self.walk.get(address, LpHistory(address, ()))
+
+    def depth_history(self, pool, since, until=None):
+        self.asked.append(("depths", pool, since, until))
+        return self.depths
+
+
+def _closed_fixture():
+    """A recorded Maya ARB.ETH add and its full withdraw (test_midgard.py)."""
+    from swapsack.midgard import LpHistory, parse_lp_actions
+    from test_midgard import ASSET_ADDR, MAYA_ADD, MAYA_WITHDRAW, MEMBER
+
+    newest_first, _ = parse_lp_actions(
+        {"actions": [MAYA_WITHDRAW, MAYA_ADD], "meta": {}}
+    )
+    actions = tuple(reversed(newest_first))
+    return (
+        MEMBER,
+        ASSET_ADDR,
+        {
+            MEMBER: LpHistory(MEMBER, actions),
+            ASSET_ADDR: LpHistory(ASSET_ADDR, actions),
+        },
+    )
+
+
+def test_lp_yield_reports_a_fully_withdrawn_position(monkeypatch):
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+
+    member, asset_addr, walk = _closed_fixture()
+    fake = _WalkingMidgard(None, [], walk)
+    monkeypatch.setattr(midgard, "midgard_client", lambda n, **kw: fake)
+    lines = cli._lp_yield_lines(
+        [], None, {}, probed={"maya": {asset_addr: None, member: None}}
+    )
+    text = "\n".join(lines)
+    # One block, though both of its addresses' walks list it.
+    assert text.count("+LP maya ARB.ETH") == 1
+    assert "closed" in text and "withdraw" in text
+    assert ("walk", member) in fake.asked and ("walk", asset_addr) in fake.asked
+    # The pool's depths are asked for the held span only, not up to now.
+    (depths,) = [a for a in fake.asked if a[0] == "depths"]
+    assert depths[1] == "ARB.ETH" and depths[3] is not None
+
+
+def test_lp_yield_does_not_report_an_open_positions_pool_as_closed(monkeypatch):
+    """The open position's walk lists its actions too; it is reported once,
+    as the open position it is."""
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    from swapsack.midgard import LpHistory
+
+    position, history, depths = _lp_fixture()
+    walk = {PROTOCOL_ADDRESS: LpHistory(PROTOCOL_ADDRESS, history.actions)}
+    fake = _WalkingMidgard(history, depths, walk)
+    monkeypatch.setattr(midgard, "midgard_client", lambda n, **kw: fake)
+    lines = cli._lp_yield_lines(
+        [("maya", position, 0.113)],
+        None,
+        {},
+        probed={"maya": {PROTOCOL_ADDRESS: None}},
+    )
+    text = "\n".join(lines)
+    assert text.count("+LP maya") == 1
+    assert "closed" not in text
+
+
+def test_lp_yield_prices_a_closed_position_at_its_flows_days(monkeypatch, tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    import swapsack.pricefeed as pricefeed
+    from swapsack.midgard import DepthInterval
+    from swapsack.pricecache import PriceCache
+
+    member, _, walk = _closed_fixture()
+    day = DepthInterval(
+        start=datetime(2026, 12, 1, tzinfo=UTC),
+        end=datetime(2026, 12, 2, tzinfo=UTC),
+        asset_depth=1000 * 10**8,
+        protocol_depth=30_000_000 * 10**10,
+        pool_units=10**15,
+    )
+    monkeypatch.setattr(
+        midgard, "midgard_client", lambda n, **kw: _WalkingMidgard(None, [day], walk)
+    )
+    add, withdraw = walk[member].actions
+
+    class FakeFeed:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def history(self, coin_id, vs, since, until=None, **kw):
+            minute = timedelta(minutes=1)
+            return [
+                (add.date - minute, 3000.0),
+                (add.date + minute, 3000.0),
+                (withdraw.date - minute, 3000.0),
+                (withdraw.date + minute, 3000.0),
+            ]
+
+    monkeypatch.setattr(pricefeed, "PriceFeed", FakeFeed)
+    lines = cli._lp_yield_lines(
+        [],
+        cli_unit(),
+        {},  # no price now: a closed position needs none
+        snapshots=str(tmp_path / "balance*"),
+        cache=PriceCache(tmp_path / "prices.jsonl"),
+        max_requests=3,
+        probed={"maya": {member: None}},
+    )
+    (pnl,) = [line for line in lines if "P/L" in line]
+    assert "realised" in pnl and "n/a" not in pnl
+
+
+def test_lp_yield_says_when_the_withdrawn_search_failed(monkeypatch):
+    import niquests
+
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+
+    class Dead(_FakeMidgard):
+        def lp_actions(self, address, pool=None):
+            raise niquests.exceptions.ConnectionError("down")
+
+    monkeypatch.setattr(midgard, "midgard_client", lambda n, **kw: Dead(None, []))
+    lines = cli._lp_yield_lines([], None, {}, probed={"maya": {"maya1x": None}})
+    assert any("withdrawn positions" in line and "down" in line for line in lines)
+
+
 def test_balance_lp_yield_prints_a_block_per_position_after_the_sheet(
     monkeypatch, capsys
 ):
@@ -8119,19 +8284,134 @@ def test_balance_lp_yield_prints_a_block_per_position_after_the_sheet(
     )
     monkeypatch.setattr(cli, "_sheet_prices", lambda args, rows: (None, {}))
     handed = []
+    probed: list = []
     monkeypatch.setattr(
         cli,
         "_lp_yield_lines",
-        lambda found, unit, prices, **kw: handed.append(found) or ["LP-BLOCK"],
+        lambda found, unit, prices, **kw: (
+            handed.append(found) or probed.append(kw.get("probed")) or ["LP-BLOCK"]
+        ),
     )
     assert cli.cmd_balance(build_parser().parse_args(["balance", "--lp-yield"])) == 0
     out = capsys.readouterr().out
     assert out.rstrip().endswith("LP-BLOCK")
     assert handed == [[]]
+    # The addresses probed for positions, to search for withdrawn ones.
+    assert probed and isinstance(probed[0], dict)
     # Without the flag, no Midgard round-trips at all.
     handed.clear()
     assert cli.cmd_balance(build_parser().parse_args(["balance"])) == 0
     assert handed == []
+
+
+def _lp_probing_balance(monkeypatch):
+    """cmd_balance with one chain that is probed for LP on Maya, through the
+    real `_report_liquidity` (no position answers)."""
+    import swapsack.backends as backends_mod
+    import swapsack.cli as cli
+    from swapsack.chains.base import BalanceReport
+
+    class FakeAdapter:
+        chain = "BTC"
+        asset = "BTC.BTC"
+        lp_backends = None  # every backend
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def wallet_balance(self, mnemonic):
+            return BalanceReport(
+                symbol="BTC", confirmed=10**8, decimals=8, addresses=("bc1qx",)
+            )
+
+    client = _FakeLpClient({})
+    monkeypatch.setattr(cli, "_load_mnemonic", lambda args: (MNEMONIC, ""))
+    monkeypatch.setattr(cli, "_token_rows_with_pools", lambda a, m: [])
+    monkeypatch.setattr(cli, "_wallet_adapters", lambda args, p="": [FakeAdapter()])
+    monkeypatch.setattr(
+        backends_mod, "default_backends", lambda: [_FakeLpBackend("maya", client)]
+    )
+    monkeypatch.setattr(cli, "_sheet_prices", lambda args, rows: (None, {}))
+    handed: list = []
+    monkeypatch.setattr(
+        cli,
+        "_lp_yield_lines",
+        lambda found, unit, prices, **kw: handed.append(kw.get("probed")) or [],
+    )
+    return client, handed
+
+
+def test_balance_probes_lp_through_the_real_report(monkeypatch, capsys):
+    """The backends probed and the addresses probed are two things; one
+    name for both crashed every LP-probing `balance`."""
+    import swapsack.cli as cli
+
+    client, handed = _lp_probing_balance(monkeypatch)
+    assert cli.cmd_balance(build_parser().parse_args(["balance"])) == 0
+    assert "bc1qx" in client.queried
+    assert cli.cmd_balance(build_parser().parse_args(["balance", "--lp-yield"])) == 0
+    ((probed,),) = [handed]
+    assert list(probed) == ["maya"] and "bc1qx" in probed["maya"]
+
+
+def test_lp_yield_marks_only_the_pools_a_truncated_walk_touched(monkeypatch):
+    """One throttled walk costs the pools its address took part in, not every
+    closed pool on the network, and the 'may be missing' note is said even
+    when other pools were found."""
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    from swapsack.midgard import LpHistory
+
+    member, asset_addr, walk = _closed_fixture()
+    walk = {
+        member: walk[member],
+        asset_addr: walk[asset_addr],
+        "maya1other": LpHistory("maya1other", (), truncated=True),
+    }
+    fake = _WalkingMidgard(None, [], walk)
+    monkeypatch.setattr(midgard, "midgard_client", lambda n, **kw: fake)
+    lines = cli._lp_yield_lines(
+        [],
+        None,
+        {},
+        probed={"maya": {asset_addr: None, member: None, "maya1other": None}},
+    )
+    text = "\n".join(lines)
+    assert "+LP maya ARB.ETH" in text
+    assert "history incomplete" not in text
+    assert "some may be missing" in text
+
+
+def test_lp_yield_keeps_the_other_closed_pools_when_one_has_no_depths(monkeypatch):
+    import dataclasses
+
+    import niquests
+
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    from swapsack.midgard import LpHistory
+
+    member, asset_addr, walk = _closed_fixture()
+    actions = walk[member].actions
+    other = tuple(dataclasses.replace(a, pool="ARB.ARB") for a in actions)
+    walk = {member: LpHistory(member, actions + other)}
+
+    class NoEthDepths(_WalkingMidgard):
+        def depth_history(self, pool, since, until=None):
+            if pool == "ARB.ETH":
+                raise niquests.exceptions.ConnectionError("no depths")
+            return super().depth_history(pool, since, until)
+
+    fake = NoEthDepths(None, [], walk)
+    monkeypatch.setattr(midgard, "midgard_client", lambda n, **kw: fake)
+    lines = cli._lp_yield_lines([], None, {}, probed={"maya": {member: None}})
+    text = "\n".join(lines)
+    assert "ARB.ETH" in text and "no depths" in text
+    assert "+LP maya ARB.ARB" in text
+    assert "withdrawn positions unavailable" not in text
 
 
 # --- create-request and fiat amounts ------------------------------------------

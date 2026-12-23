@@ -23,6 +23,10 @@ deposited, each flow valued in the asset at its own day's pool rate and, given
 a price series, in the user's unit at that day's price. A flow with no price
 leaves the P/L unstated rather than guessed, and so does a history that does
 not add up to the position's units.
+
+A **fully withdrawn** position (:func:`closed_positions`) gets the same
+report with nothing left now: its P/L is realised, what came out against what
+went in, and its fee yield covers the days it held units.
 """
 
 from __future__ import annotations
@@ -112,10 +116,19 @@ class LpReport:
     fiat_now: float | None = None
     problems: tuple[str, ...] = ()
     complete: bool = True
+    closed: bool = False
 
     @property
     def since(self) -> datetime | None:
         return self.flows[0].date if self.flows else None
+
+    @property
+    def until(self) -> datetime | None:
+        """The last settled flow's date for a closed position, else ``None``."""
+        if not self.closed:
+            return None
+        settled = [f for f in self.flows if not f.pending]
+        return settled[-1].date if settled else None
 
     @property
     def asset_pnl(self) -> float | None:
@@ -165,6 +178,27 @@ def member_actions(
         if addresses and addresses <= own:
             kept.append(action)
     return kept
+
+
+def closed_positions(actions: Iterable[LpAction]) -> dict[str, list[LpAction]]:
+    """The pools in which ``actions`` built a position and withdrew all of it:
+    ``{pool: its actions, oldest first}``.
+
+    ``actions`` may come from several walks (one per member address), so an
+    action listed under both of its addresses is counted once. A pool counts
+    as closed when its successful actions' units net to zero and one of them
+    is a withdraw; savers actions are not LP positions.
+    """
+    pools: dict[str, list[LpAction]] = {}
+    for action in dict.fromkeys(actions):
+        if not action.is_savers:
+            pools.setdefault(action.pool, []).append(action)
+    closed = {}
+    for pool, kept in pools.items():
+        done = [a for a in kept if a.status == "success"]
+        if sum(a.units for a in done) == 0 and any(a.kind == "withdraw" for a in done):
+            closed[pool] = sorted(kept, key=lambda a: (a.date, a.height))
+    return closed
 
 
 def _depth_on(depths: Sequence[DepthInterval], when: datetime) -> DepthInterval | None:
@@ -258,7 +292,7 @@ def _sum(values: Iterable[float | None]) -> float | None:
 
 
 def lp_report(
-    position: LiquidityPosition,
+    position: LiquidityPosition | None,
     actions: Sequence[LpAction],
     depths: Sequence[DepthInterval],
     *,
@@ -281,7 +315,14 @@ def lp_report(
     ``None`` for both means no price was asked for (``--no-price-check``),
     which is not a problem to report. ``truncated`` is the Midgard walk's
     own flag.
+
+    ``position`` ``None`` is a fully withdrawn one (:func:`closed_positions`):
+    nothing is left of it, so it is worth zero now and needs no price now,
+    and its P/L is the realised one.
     """
+    closed = position is None
+    pool = actions[0].pool if position is None else position.pool
+    units = 0 if position is None else position.units
     protocol_asset = PROTOCOL_ASSETS[network]
     protocol = protocol_asset.split(".", 1)[1]
     problems: list[str] = []
@@ -295,11 +336,21 @@ def lp_report(
     elif truncated:
         complete = False
         problems.append("history incomplete: Midgard stopped before its end")
-    elif held != position.units:
+    elif held != units:
         complete = False
         problems.append(
             f"history incomplete: its units add up to {held}, "
-            f"the position holds {position.units}"
+            f"the position holds {units}"
+        )
+    elif closed and (unsettled := [a for a in actions if a.status != "success"]):
+        # An open position counts a pending add in its value now; a closed one
+        # has no value now to offset it, so the add would read as a deposit
+        # lost. It is not settled either way: say so rather than guess.
+        complete = False
+        day = unsettled[0].date.strftime("%Y-%m-%d")
+        problems.append(
+            f"a {unsettled[0].status} {unsettled[0].kind} on {day}: "
+            "not settled, so no realised P/L"
         )
 
     fee_yield: float | None = None
@@ -308,7 +359,9 @@ def lp_report(
         fee_yield, events = _yield_and_events(actions, depths)
 
     value_now: float | None = None
-    if protocol_ratio_now is not None:
+    if position is None:
+        value_now = 0.0
+    elif protocol_ratio_now is not None:
         value_now = (
             position.asset_redeem_value
             + position.pending_asset
@@ -338,14 +391,16 @@ def lp_report(
             day = unpriced[0].date.strftime("%Y-%m-%d")
             why = unpriced_reason or "the price feed had none"
             problems.append(f"no price for {day}: {why}")
-        if price_now is not None and value_now is not None:
+        if closed:
+            fiat_now = 0.0
+        elif price_now is not None and value_now is not None:
             fiat_now = value_now * price_now
         else:
             problems.append("no price now")
 
     return LpReport(
         network=network,
-        pool=position.pool,
+        pool=pool,
         member=member,
         protocol=protocol,
         flows=flows,
@@ -359,4 +414,5 @@ def lp_report(
         fiat_now=fiat_now,
         problems=tuple(problems),
         complete=complete,
+        closed=closed,
     )

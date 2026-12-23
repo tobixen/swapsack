@@ -874,8 +874,10 @@ def cmd_balance(args: argparse.Namespace) -> int:
     # under the protocol-chain address, not the asset address (see below).
     protocol_addresses = _protocol_lp_addresses(mnemonic, passphrase)
     rows: list = []
-    # (backend name, position, asset per RUNE/CACAO) for `--lp-yield`.
+    # (backend name, position, asset per RUNE/CACAO) for `--lp-yield`, and
+    # {backend name: addresses probed}, where it looks for withdrawn ones.
     found: list = []
+    probed: dict | None = {} if getattr(args, "lp_yield", False) else None
     try:
         for adapter in _wallet_adapters(args, passphrase):
             print(f" {adapter.chain}", end="", file=sys.stderr, flush=True)
@@ -919,19 +921,20 @@ def cmd_balance(args: argparse.Namespace) -> int:
                 # None/absent = every backend. Probing a backend that cannot
                 # host the pool is wasted round-trips at best and noise at worst.
                 lp_backends = getattr(adapter, "lp_backends", None)
+                lp_targets = (
+                    backends
+                    if lp_backends is None
+                    else [b for b in backends if b.name in lp_backends]
+                )
                 if lp_backends != ():
-                    probed = (
-                        backends
-                        if lp_backends is None
-                        else [b for b in backends if b.name in lp_backends]
-                    )
                     _report_liquidity(
-                        probed,
+                        lp_targets,
                         adapter.asset,
                         report.addresses,
                         protocol_addresses,
                         rows,
                         found=found,
+                        probed=probed,
                     )
                 # A token's balance and that token's LP position are emitted
                 # together, in that order. The sheet indents an LP line under
@@ -944,12 +947,13 @@ def cmd_balance(args: argparse.Namespace) -> int:
                         rows.append(token_row)
                     if lp_backends != ():
                         _report_liquidity(
-                            probed,
+                            lp_targets,
                             pool_asset,
                             report.addresses,
                             protocol_addresses,
                             rows,
                             found=found,
+                            probed=probed,
                         )
     finally:
         print(file=sys.stderr, flush=True)  # close the progress line
@@ -974,6 +978,7 @@ def cmd_balance(args: argparse.Namespace) -> int:
             max_requests=limit
             if limit is not None
             else int(conf.get("max_requests", pricecache.DEFAULT_MAX_REQUESTS)),
+            probed=probed,
         ):
             print(line)
     return 0
@@ -987,8 +992,10 @@ def _lp_yield_lines(
     snapshots: str | None = None,
     cache=None,  # noqa: ANN001 (pricecache.PriceCache; None = the default)
     max_requests: int | None = None,
+    probed: dict[str, dict[str, None]] | None = None,
 ) -> list[str]:
-    """One `balance --lp-yield` block per position `balance` found.
+    """One `balance --lp-yield` block per position `balance` found, then one
+    per fully withdrawn position.
 
     Each position's adds and withdraws, and its pool's daily depths, come
     from that network's public Midgard, which learns the position's key
@@ -1000,11 +1007,20 @@ def _lp_yield_lines(
     CoinGecko learns the coin and whole days, never an address or a time. A
     lookup that fails costs that position's block (or its prices), never the
     sheet already printed.
+
+    A fully withdrawn position no node lookup finds: each address in
+    ``probed`` (``{network: addresses}``, the ones `balance` probed for
+    positions) has its whole Midgard history walked, and a pool whose units
+    net to zero outside the open positions is reported as closed, with its
+    realised P/L. That is one walk per address per network (THORChain's and
+    Maya's Midgard), telling each Midgard every address probed there: the
+    node lookups already disclosed each of them, but one by one, not in one
+    burst to one service.
     """
     from datetime import UTC, datetime, timedelta
 
     from swapsack import midgard, pricecache, pricefeed
-    from swapsack.lpyield import lp_report, member_actions
+    from swapsack.lpyield import closed_positions, lp_report, member_actions
     from swapsack.pricefeed import COINGECKO_IDS
     from swapsack.report import render_lp_report, short_pool
 
@@ -1030,14 +1046,78 @@ def _lp_yield_lines(
                 f"history unavailable ({exc})",
             ]
             continue
-        fetched.append((network, position, ratio, member, history, actions, depths))
+        fetched.append(
+            (network, position.pool, position, ratio, member, history, actions, depths)
+        )
+
+    for network, addresses in (probed or {}).items():
+        with midgard.midgard_client(network) as client:
+            walked: list = []
+            # Lower-cased, as `_closed_member` compares them: a walk Midgard
+            # stopped early costs only the pools its address took part in.
+            cut_short: set[str] = set()
+            try:
+                for address in addresses:
+                    walk = client.lp_actions(address)
+                    walked += walk.actions
+                    if walk.truncated:
+                        cut_short.add(address.lower())
+            except HTTP_ERRORS as exc:
+                lines += [
+                    "",
+                    f"+LP {network}: withdrawn positions unavailable ({exc})",
+                ]
+                continue
+            # The open positions' own actions are theirs, even when an earlier
+            # round in that pool was withdrawn in full.
+            taken = {
+                action
+                for net, position, _ in found
+                if net == network
+                for action in member_actions(walked, position)
+            }
+            closed = closed_positions(a for a in walked if a not in taken)
+            for pool, actions in closed.items():
+                try:
+                    depths = client.depth_history(
+                        pool,
+                        actions[0].date - timedelta(days=1),
+                        actions[-1].date + timedelta(days=1),
+                    )
+                except HTTP_ERRORS as exc:
+                    lines += [
+                        "",
+                        f"+LP {network} {short_pool(pool)}: withdrawn position: "
+                        f"pool depths unavailable ({exc})",
+                    ]
+                    continue
+                member = _closed_member(actions, addresses)
+                taking_part = {
+                    leg.address.lower()
+                    for a in actions
+                    for leg in (*a.inbound, *a.outbound)
+                }
+                history = midgard.LpHistory(
+                    member, tuple(actions), bool(taking_part & cut_short)
+                )
+                fetched.append(
+                    (network, pool, None, None, member, history, actions, depths)
+                )
+        if cut_short:
+            # A pool whose older adds the walk never reached nets below zero
+            # and is not reported at all: say so, whether others were found.
+            lines += [
+                "",
+                f"+LP {network}: withdrawn positions: Midgard stopped before the "
+                "end of an address's history; some may be missing",
+            ]
 
     # {coin: ({moment: price}, why some are unpriced)}
     priced: dict[str, tuple[dict, str | None]] = {}
     if unit is not None:
         moments: dict[str, set] = {}
-        for _, position, _, _, _, actions, _ in fetched:
-            coin = COINGECKO_IDS.get(_POOL_ASSET_KEYS.get(position.pool, ""))
+        for _, pool, _, _, _, _, actions, _ in fetched:
+            coin = COINGECKO_IDS.get(_POOL_ASSET_KEYS.get(pool, ""))
             if coin:
                 moments.setdefault(coin, set()).update(a.date for a in actions)
         if moments:
@@ -1077,8 +1157,8 @@ def _lp_yield_lines(
                     print(f"fetched prices could not be saved ({exc})", file=sys.stderr)
                 priced[coin] = (prices, why)
 
-    for network, position, ratio, member, history, actions, depths in fetched:
-        key = _POOL_ASSET_KEYS.get(position.pool, "")
+    for network, pool, position, ratio, member, history, actions, depths in fetched:
+        key = _POOL_ASSET_KEYS.get(pool, "")
         coin_prices = priced.get(COINGECKO_IDS.get(key, ""), ({}, None))
         report = lp_report(
             position,
@@ -1094,6 +1174,17 @@ def _lp_yield_lines(
         )
         lines += ["", *render_lp_report(report, unit)]
     return lines
+
+
+def _closed_member(actions: list, addresses: Iterable[str]) -> str:
+    """The address a withdrawn position is shown under: the RUNE/CACAO one
+    that keyed it if it took part, else the first own address that did."""
+    taking_part = {
+        leg.address.lower() for a in actions for leg in (*a.inbound, *a.outbound)
+    }
+    own = [a for a in addresses if a.lower() in taking_part] or list(addresses)
+    protocol = [a for a in own if a.startswith(("thor1", "maya1"))]
+    return (protocol or own)[0]
 
 
 def _sheet_prices(  # noqa: ANN202 (tuple[pricefeed.Unit | None, dict[str, float]])
@@ -1291,11 +1382,14 @@ def _report_liquidity(
     protocol_addresses: dict[str, str] | None = None,
     rows: list | None = None,
     found: list | None = None,
+    probed: dict[str, dict[str, None]] | None = None,
 ) -> None:
     """Append a row for any LP position the wallet's addresses hold in ``asset``.
 
     ``found``, if given, also gets ``(backend name, position, asset per
-    RUNE/CACAO or None)`` per position, for ``balance --lp-yield``.
+    RUNE/CACAO or None)`` per position, for ``balance --lp-yield``, and
+    ``probed`` (``{backend name: addresses}``, an ordered set) every address
+    probed, where ``--lp-yield`` looks for fully withdrawn positions.
 
     Liquidity can sit on either backend, so every address is probed against all
     of them. A position is keyed by the L1 sender; for BTC that's not knowable
@@ -1324,6 +1418,8 @@ def _report_liquidity(
         protocol_address = (protocol_addresses or {}).get(backend.name)
         if protocol_address is not None and protocol_address not in probe:
             probe.append(protocol_address)
+        if probed is not None:
+            probed.setdefault(backend.name, {}).update(dict.fromkeys(probe))
         for address in probe:
             try:
                 position = backend.client.liquidity_provider(asset, address)

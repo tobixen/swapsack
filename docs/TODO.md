@@ -514,8 +514,15 @@ under a per-report request cap). What is still open:
   days, weekly beyond; 5 requests per report).
 - **Flows older than 365 days have no price** unless a saved sheet covers
   them (keyless CoinGecko limit); the P/L then reads `n/a`, by decision.
-- **Only positions open now are reported** (the ones `balance` finds); a
-  fully withdrawn position's realised P/L is a separate task.
+- **Withdrawn positions are found per pool, per network.** A pool whose
+  units net to zero outside the open positions is one closed position, all
+  its rounds in one block, so two withdrawn positions in one pool under
+  different keys are merged. Finding them walks the whole Midgard history
+  of every probed address, at each network's Midgard it was probed on, one
+  request or more each: a BTC wallet with many used addresses makes many,
+  and a throttled walk marks the pools its address took part in incomplete
+  and says some may be missing. Midgard's `/v2/member` lists might be
+  cheaper, if they keep withdrawn pools (unchecked).
 - **The `history` side of the EUR-at-the-time work** is not done: the
   price store and sampler it needs (`pricecache.resolve`) now exist, so it is
   the column that remains.

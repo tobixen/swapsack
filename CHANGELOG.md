@@ -66,7 +66,9 @@ automatically from git tags (PEP 440 / SemVer).
   sheets and from earlier runs where they suffice, and otherwise fetched from
   CoinGecko, a few requests at most per report (`--max-price-requests`); flows
   older than 365 days cannot be priced there, and the P/L then says `n/a`
-  rather than guessing.
+  rather than guessing. Fully withdrawn positions get a block too, found in
+  the Midgard history of the wallet's addresses: the span they were held,
+  the fee yield over it and the realised P/L.
 
 - **Cardano (ADA) wallet.** `address` and `balance` show ADA, and it can
   now be sent, swept, swapped from and added as liquidity, through Maya (the

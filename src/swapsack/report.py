@@ -319,9 +319,12 @@ def render_lp_report(report: LpReport, unit: Unit | None) -> list[str]:
     """
     ticker = short_pool(report.pool).split(".", 1)[-1]
     since = report.since.strftime("%Y-%m-%d") if report.since else "?"
+    span = f"since {since}"
+    if report.until is not None:
+        span = f"{since} to {report.until.strftime('%Y-%m-%d')}, closed"
     lines = [
         f"+LP {report.network} {short_pool(report.pool)}  "
-        f"{_short_address(report.member)}  since {since}"
+        f"{_short_address(report.member)}  {span}"
     ]
     cells = []
     for flow in report.flows:
@@ -347,7 +350,9 @@ def render_lp_report(report: LpReport, unit: Unit | None) -> list[str]:
         )
     )
     now = "n/a" if report.value_now is None else f"~{report.value_now:.8f} {ticker}"
-    if unit and report.fiat_now is not None:
+    if report.closed:
+        now = "closed (fully withdrawn)"
+    elif unit and report.fiat_now is not None:
         now += f"  {unit.format(report.fiat_now)}"
     lines.append(f"  now        {now}")
     asset_pnl = report.asset_pnl
@@ -363,7 +368,12 @@ def render_lp_report(report: LpReport, unit: Unit | None) -> list[str]:
         pnl = report.pnl
         lines.append(
             "  P/L        "
-            + ("n/a" if pnl is None else f"{_signed(unit, pnl)} since {since}")
+            + (
+                "n/a"
+                if pnl is None
+                else f"{_signed(unit, pnl)} "
+                + ("realised" if report.closed else f"since {since}")
+            )
         )
     for event in report.events:
         day = event.date.strftime("%Y-%m-%d")

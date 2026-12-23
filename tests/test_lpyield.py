@@ -14,6 +14,7 @@ from swapsack.lpyield import (
     LOSS_THRESHOLD,
     REPRICE_THRESHOLD,
     LpReport,
+    closed_positions,
     lp_report,
     member_actions,
 )
@@ -460,3 +461,130 @@ def test_render_says_why_a_figure_is_missing():
     assert "fee yield" in text and "n/a" in text
     assert "incomplete" in text
     assert "€" not in text
+
+
+# --- fully withdrawn positions -----------------------------------------------
+
+
+def _round_trip(start: datetime = D0 + DAY / 2, days: int = 2) -> list[LpAction]:
+    """An add and, ``days`` later, the withdraw of all its units."""
+    return [
+        _add(start),
+        _withdraw(
+            start + days * DAY, eth=ETH + ETH // 100, cacao=10_100 * CAC, units=UNITS
+        ),
+    ]
+
+
+def test_a_pool_whose_units_net_to_zero_is_a_closed_position():
+    round_trip = _round_trip()
+    still_open = _add(D0, pool="ETH.ETH")
+    assert closed_positions([*round_trip, still_open]) == {POOL: round_trip}
+
+
+def test_a_partial_withdraw_does_not_close_a_position():
+    partial = [
+        _add(D0),
+        _withdraw(D0 + DAY, eth=ETH // 2, cacao=5_000 * CAC, units=UNITS // 2),
+    ]
+    assert closed_positions(partial) == {}
+
+
+def test_closed_positions_ignore_savers_and_duplicates():
+    """The same action comes back from both of its addresses' walks."""
+    round_trip = _round_trip()
+    savers = [_add(D0, pool="ARB.ETH/ETH")]
+    assert closed_positions([*round_trip, *round_trip, *savers]) == {POOL: round_trip}
+
+
+def test_closed_positions_come_oldest_first():
+    first, second = _round_trip()
+    assert closed_positions([second, first]) == {POOL: [first, second]}
+
+
+def _closed(actions, depths, **kw) -> LpReport:
+    return lp_report(
+        None,
+        actions,
+        depths,
+        network="maya",
+        member=MEMBER,
+        protocol_ratio_now=None,
+        **kw,
+    )
+
+
+def test_a_closed_position_is_worth_nothing_now_and_its_pnl_is_realised():
+    """1 ETH + 10k CACAO in, 1.01 ETH + 10.1k CACAO out at an unchanged pool
+    rate: +0.02 ETH, and in euro each leg at its own day's price."""
+    actions = _round_trip()
+    report = _closed(
+        actions,
+        [_day(0), _day(1), _day(2)],
+        prices={actions[0].date: 1000.0, actions[1].date: 1500.0},
+    )
+    assert report.closed
+    assert report.pool == POOL
+    assert report.until == actions[1].date
+    assert report.value_now == 0.0
+    assert report.deposited == pytest.approx(2.0)
+    assert report.withdrawn == pytest.approx(2.02)
+    assert report.asset_pnl == pytest.approx(0.02)
+    # No price now is needed for a position that is no longer there.
+    assert report.fiat_now == 0.0
+    assert report.pnl == pytest.approx(2.02 * 1500 - 2.0 * 1000)
+    assert report.problems == ()
+
+
+def test_a_closed_position_s_fee_yield_covers_the_held_days_only():
+    """Growth while units were held counts; growth after the withdraw does
+    not."""
+    actions = _round_trip(days=1)
+    report = _closed(
+        actions,
+        [
+            _day(0),
+            _day(1, A0 * 1.001, R0 * 1.001),
+            _day(2, A0 * 1.001 * 1.001, R0 * 1.001 * 1.001),
+            _day(3, A0 * 1.001**3, R0 * 1.001**3),
+        ],
+    )
+    # Added on day 0, withdrawn on day 1: day 1 (the withdraw's day) earns
+    # 0.002, days 2 and 3 grow the pool after the units left.
+    assert report.fee_yield == pytest.approx(0.002)
+
+
+def test_render_a_closed_position():
+    from swapsack.pricefeed import UNITS as PRICE_UNITS
+    from swapsack.report import render_lp_report
+
+    actions = _round_trip()
+    report = _closed(
+        actions,
+        [_day(0), _day(1), _day(2)],
+        prices={actions[0].date: 1000.0, actions[1].date: 1000.0},
+    )
+    text = "\n".join(render_lp_report(report, PRICE_UNITS["EUR"]))
+    assert "2026-12-01 to 2026-12-03, closed" in text
+    assert "withdraw" in text
+    assert "now        closed" in text
+    assert "P/L        +€20.00 realised" in text
+
+
+def test_a_pending_action_leaves_a_closed_position_s_pnl_unstated():
+    """An add still waiting for its other leg after the full withdraw is not
+    money lost: the position is not settled, so its P/L reads n/a with the
+    reason rather than counting the add as an unreturned deposit."""
+    actions = [
+        *_round_trip(),
+        _add(D0 + 3 * DAY, eth=0, units=0, status="pending"),
+    ]
+    report = _closed(
+        actions,
+        [_day(0), _day(1), _day(2), _day(3)],
+        prices={a.date: 1000.0 for a in actions},
+    )
+    assert report.asset_pnl is None and report.pnl is None
+    assert any("pending add" in p for p in report.problems)
+    # The span held ends with the withdraw, not with the unsettled add.
+    assert report.until == actions[1].date

@@ -130,6 +130,17 @@ zero: USDT-ETH, ETH-ARB, USDC-ARB, AVAX, USDC-AVAX, USDT-AVAX, BNB, DASH, RUNE
   than the 365 days the keyless price feed reaches back. Yield is counted per
   day, so the day of an add earns nothing and the day of a withdraw counts in
   full.
+  Positions you have **fully withdrawn** are reported too, after the open
+  ones: the header gives the span they were held (`2026-03-01 to
+  2026-06-01, closed`), `now` reads `closed`, the fee yield covers the days
+  units were held, and the P/L is the **realised** one, what came out
+  against what went in, each at its own day's price. No node lookup finds
+  such a position, so `--lp-yield` walks the whole Midgard history of every
+  address `balance` probed for positions and reports a pool whose units net
+  to zero outside the open positions. That is one walk per address per
+  network: an address probed on both THORChain and Maya (a BTC address, say)
+  is walked at both public Midgards, each of which sees every address
+  probed there, as the node already did one by one.
 
 **Liquidity (experimental).** `add-liquidity` / `withdraw-liquidity` add or
 remove liquidity on a THORChain pool.  By adding liquidity one will earn a share of that pool's swap fees, but it's not without risks.  As of 2026-06-28 THORChain rejects new liquidity for all assets, probably due to a switch to protocol-owned liquidity (POL).  It's still possible to use `add-liquidity --backend maya`.
