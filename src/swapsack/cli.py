@@ -25,7 +25,7 @@ import os
 import string
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -2408,6 +2408,8 @@ def _price_unconfirmed(
     adapter,  # noqa: ANN001 (any UTXO-chain adapter)
     utxos: list[Utxo],
     fee_rate: float,
+    *,
+    owned: Collection[str] | None = None,
 ) -> list[Utxo]:
     """Attach each unconfirmed input's CPFP surcharge, and say what that risks.
 
@@ -2415,24 +2417,77 @@ def _price_unconfirmed(
     still be replaced or evicted along with our spend of it — so this is where
     the user is told, before the run that is about to build the transaction.
 
+    How much that risks depends on whose transaction the parent is. ``owned``
+    is this wallet's address set: a parent spending only from it is our own
+    change, which nobody else can replace; any other is someone else's, and
+    its sender can. Our own change is therefore only a ``note:``; the
+    ``WARNING:`` is kept for someone else's parent. Where the adapter did not
+    look the parents up, or no ``owned`` is given, the one warning covers both.
+
     The count is what was *offered*, not what will be spent: selection has not
     run yet, and pricing has to cover every candidate it might reach. What the
     transaction ends up spending, and what that costs, is
     :func:`_report_cpfp_surcharge`'s to say once it exists.
     """
-    unconfirmed = [u for u in utxos if not u.confirmed]
-    if not unconfirmed:
+    if all(u.confirmed for u in utxos):
         return utxos
-    print(
-        f"WARNING: {len(unconfirmed)} of the scanned {adapter.chain} input(s) "
-        "are unconfirmed. Any this spend selects can still be replaced or "
-        "evicted from the mempool, which would invalidate this transaction too "
-        "(no funds lost — it simply never happens); spending one also pays its "
-        "parent's shortfall (CPFP), so raise --max-fee if the gate refuses the "
-        "total.",
-        file=sys.stderr,
+    priced = adapter.cpfp_deficits(utxos, fee_rate)
+    own, external, unknown = _classify_unconfirmed_parents(priced, owned)
+    cpfp = (
+        "Spending one also pays its parent's shortfall (CPFP), so raise "
+        "--max-fee if the gate refuses the total."
     )
-    return adapter.cpfp_deficits(utxos, fee_rate)
+    if own:
+        print(
+            f"note: {own} of the scanned {adapter.chain} input(s) are your "
+            "own unconfirmed change, from transactions this wallet sent. Only "
+            "you can replace those — bumping one (swapsack bump) would "
+            "invalidate this spend — unless such a transaction itself spent "
+            "unconfirmed coins from another wallet, whose sender could still "
+            f"replace them. {cpfp}",
+            file=sys.stderr,
+        )
+    if external:
+        print(
+            f"WARNING: {external} of the scanned {adapter.chain} input(s) come "
+            "from someone else's unconfirmed transaction. Its sender can still "
+            "have it replaced (or it can be evicted from the mempool), which "
+            "would invalidate this spend too (no funds lost — it simply never "
+            f"happens). {cpfp}",
+            file=sys.stderr,
+        )
+    if unknown:
+        print(
+            f"WARNING: {unknown} of the scanned {adapter.chain} input(s) "
+            "are unconfirmed. Any this spend selects can still be replaced or "
+            "evicted from the mempool, which would invalidate this transaction too "
+            f"(no funds lost — it simply never happens). {cpfp}",
+            file=sys.stderr,
+        )
+    return priced
+
+
+def _classify_unconfirmed_parents(
+    utxos: list[Utxo], owned: Collection[str] | None
+) -> tuple[int, int, int]:
+    """Count the unconfirmed ``utxos`` as (own change, external, unknown).
+
+    Own change only when every input of the parent pays from ``owned``: a
+    parent with even one input of someone else's (a payjoin, a coinjoin) can be
+    replaced by them, and an input of unknown address is not proof of anything.
+    """
+    own = external = unknown = 0
+    for u in utxos:
+        if u.confirmed:
+            continue
+        funders = u.parent_input_addresses
+        if owned is None or funders is None:
+            unknown += 1
+        elif funders and all(a is not None and a in owned for a in funders):
+            own += 1
+        else:
+            external += 1
+    return own, external, unknown
 
 
 def _max_fee(args: argparse.Namespace, adapter) -> int:  # noqa: ANN001
@@ -2463,14 +2518,17 @@ def _send_utxo(
     recipient = args.address
     sweep = args.amount == "max"
     with adapter_factory(args, passphrase) as adapter:
-        utxos = _spendable_utxos(adapter, mnemonic, args)
+        records = _scan_used(adapter, mnemonic)
+        utxos = _spendable_utxos(adapter, mnemonic, args, records)
         if not utxos:
             print(_no_utxos_message(args), file=sys.stderr)
             return 1
 
         change_address = adapter.derive_address(mnemonic, adapter.change_path)
         fee_rate = adapter.fetch_fee_rate(_fee_blocks(args))
-        utxos = _price_unconfirmed(adapter, utxos, fee_rate)
+        utxos = _price_unconfirmed(
+            adapter, utxos, fee_rate, owned={a for _, a, _ in records}
+        )
         try:
             if sweep:
                 total = sum(u.value for u in utxos)
@@ -2751,14 +2809,17 @@ def _swap_from_utxo(
 
     sweep = args.amount == "max"
     with adapter_factory(args, passphrase) as adapter:
-        utxos = _spendable_utxos(adapter, mnemonic, args)
+        records = _scan_used(adapter, mnemonic)
+        utxos = _spendable_utxos(adapter, mnemonic, args, records)
         if not utxos:
             print(_no_utxos_message(args), file=sys.stderr)
             return 1
 
         change_address = adapter.derive_address(mnemonic, adapter.change_path)
         fee_rate = adapter.fetch_fee_rate(_fee_blocks(args))
-        utxos = _price_unconfirmed(adapter, utxos, fee_rate)
+        utxos = _price_unconfirmed(
+            adapter, utxos, fee_rate, owned={a for _, a, _ in records}
+        )
         if sweep:
             total = sum(u.value for u in utxos)
             try:
@@ -3981,7 +4042,9 @@ def _liquidity_utxo(
             )
             return 1
         change_address = adapter.derive_address(mnemonic, adapter.change_path)
-        utxos = _price_unconfirmed(adapter, utxos, fee_rate)
+        utxos = _price_unconfirmed(
+            adapter, utxos, fee_rate, owned={a for _, a, _ in records}
+        )
         if sweep:
             total = sum(u.value for u in utxos)
             try:

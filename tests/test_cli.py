@@ -5309,7 +5309,7 @@ def test_the_chainflip_re_quote_is_sent_in_native_source_units(monkeypatch, caps
 # --- --allow-unconfirmed: opt-in mempool inputs, priced by CPFP ---
 
 
-def _fake_unconfirmed_wallet(monkeypatch):
+def _fake_unconfirmed_wallet(monkeypatch, parent_inputs=None):
     """A one-address BTC wallet holding one confirmed and one mempool UTXO."""
     from swapsack.chains.coins import Utxo
 
@@ -5355,7 +5355,11 @@ def _fake_unconfirmed_wallet(monkeypatch):
 
             seen["cpfp_fee_rate"] = fee_rate
             return [
-                u if u.confirmed else dataclasses.replace(u, ancestor_deficit=800)
+                u
+                if u.confirmed
+                else dataclasses.replace(
+                    u, ancestor_deficit=800, parent_input_addresses=parent_inputs
+                )
                 for u in utxos
             ]
 
@@ -5418,6 +5422,119 @@ def test_allow_unconfirmed_warns_before_it_builds(monkeypatch, capsys):
         cli._send_utxo(args, cli._btc_adapter)
     out = capsys.readouterr()
     assert "unconfirmed" in (out.out + out.err).lower()
+
+
+# Telling our own unconfirmed change apart from someone else's mempool tx: only
+# the latter can be replaced out from under the spend by a party we do not
+# control. A parent whose inputs all pay from this wallet is our own change.
+
+
+def _price_with_parents(capsys, parent_inputs, owned=frozenset({"bc1qowned"})):
+    """Run `_price_unconfirmed` over one mempool UTXO per given parent."""
+    import dataclasses
+
+    from swapsack.chains.coins import Utxo
+
+    class FakeBtc:
+        chain = "BTC"
+
+        def cpfp_deficits(self, utxos, fee_rate):
+            return [
+                dataclasses.replace(
+                    u, ancestor_deficit=100, parent_input_addresses=parent_inputs[i]
+                )
+                for i, u in enumerate(utxos)
+            ]
+
+    utxos = [
+        Utxo(txid=f"{i:064x}", vout=0, value=1000, address="bc1qowned", confirmed=False)
+        for i in range(len(parent_inputs))
+    ]
+    priced = cli._price_unconfirmed(FakeBtc(), utxos, 5.0, owned=owned)
+    assert [u.ancestor_deficit for u in priced] == [100] * len(parent_inputs)
+    return capsys.readouterr().err
+
+
+def test_unconfirmed_own_change_gets_the_mild_warning(capsys):
+    err = _price_with_parents(capsys, [("bc1qowned",)])
+    assert "own unconfirmed change" in err
+    assert "someone else" not in err
+    assert "bump" in err  # the one way it can still be undone: by us
+    # One hop only: that parent may itself spend someone else's mempool coins.
+    assert "itself spent unconfirmed" in err
+    # Nobody else can undo it, so it is a note, not a warning.
+    assert err.startswith("note:")
+    assert "WARNING" not in err
+
+
+def test_an_external_unconfirmed_parent_gets_the_replacement_warning(capsys):
+    err = _price_with_parents(capsys, [("bc1qowned", "bc1qstranger")])
+    assert "someone else" in err
+    assert "replaced" in err
+    assert "own unconfirmed change" not in err
+    assert err.startswith("WARNING:")
+
+
+def test_a_parent_input_of_unknown_address_counts_as_external(capsys):
+    err = _price_with_parents(capsys, [(None,)])
+    assert "someone else" in err
+
+
+def test_own_and_external_parents_are_both_named(capsys):
+    err = _price_with_parents(capsys, [("bc1qowned",), ("bc1qstranger",)])
+    assert "own unconfirmed change" in err
+    assert "someone else" in err
+    assert "note:" in err and "WARNING:" in err
+
+
+def test_unknown_parents_keep_the_generic_warning(capsys):
+    """A chain that does not look parents up (DASH) cannot tell; say both."""
+    err = _price_with_parents(capsys, [None])
+    assert "unconfirmed" in err and "replaced" in err
+    assert "own unconfirmed change" not in err
+
+
+def test_send_tells_the_warning_which_addresses_are_ours(monkeypatch, capsys):
+    """End to end: the gap-limit scan is what defines "ours"."""
+    _fake_unconfirmed_wallet(monkeypatch, parent_inputs=("bc1qowned",))
+    args = build_parser().parse_args(
+        ["send", "bc1qdest", "--amount", "0.001", "--allow-unconfirmed"]
+    )
+    with pytest.raises(SystemExit):
+        cli._send_utxo(args, cli._btc_adapter)
+    assert "own unconfirmed change" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["swap", "--amount", "0.001", "--dest", "0x" + "11" * 20],
+        ["add-liquidity", "--asset", "BTC", "--amount", "0.001"],
+    ],
+    ids=["swap", "add-liquidity"],
+)
+def test_swap_and_liquidity_tell_the_warning_which_addresses_are_ours(
+    monkeypatch, argv
+):
+    """The same scan-derived `owned` reaches the warning on every UTXO spend."""
+    from contextlib import nullcontext
+
+    _fake_unconfirmed_wallet(monkeypatch, parent_inputs=("bc1qowned",))
+    seen = {}
+
+    def fake_price(adapter, utxos, fee_rate, *, owned=None):
+        seen["owned"] = owned
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli, "_price_unconfirmed", fake_price)
+    monkeypatch.setattr(cli, "_liquidity_client", lambda args: nullcontext())
+    args = build_parser().parse_args([*argv, "--allow-unconfirmed"])
+    with pytest.raises(SystemExit):
+        if argv[0] == "swap":
+            cli._swap_from_utxo(args, cli._btc_adapter)
+        else:
+            cli._liquidity_utxo(args, cli._btc_adapter, memo="+:BTC.BTC", amount=1)
+    assert seen["owned"] == {"bc1qowned"}
 
 
 def test_the_cpfp_surcharge_is_reported_for_the_inputs_actually_spent(capsys):

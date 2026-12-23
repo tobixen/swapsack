@@ -62,6 +62,11 @@ class Utxo:
     # rate; a spend that selects it pays that on top (child-pays-for-parent) so
     # the parent+child package reaches the rate. 0 for a confirmed input.
     ancestor_deficit: int = 0
+    # The addresses the unconfirmed parent spent from (None for an input of
+    # unknown address), as looked up alongside the deficit; None when nobody
+    # looked. All of them ours means the parent is our own change, which no
+    # one else can replace — see ``cli._price_unconfirmed``.
+    parent_input_addresses: tuple[str | None, ...] | None = None
 
 
 @dataclasses.dataclass(frozen=True)

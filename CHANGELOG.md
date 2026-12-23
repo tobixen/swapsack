@@ -30,6 +30,12 @@ automatically from git tags (PEP 440 / SemVer).
   address — a plain send must pay it — or the replacement is refused before
   signing. Without `--dest` the summary
   now shows the destination the memo names.
+- **`--allow-unconfirmed` tells your own change from someone else's.** On
+  BTC a mempool input that is your own unconfirmed change — which only you
+  can replace, by bumping it, unless that transaction itself spent someone
+  else's unconfirmed coins — now gets a `note:` instead of a `WARNING:`; the
+  warning is kept for coins from someone else's transaction, which its sender
+  can still replace.
 - **`create-request`: payment requests and QR codes.** Prints your receive
   address for `--asset`, or with `--amount` a BIP21 (BTC, DASH, ZEC) or
   EIP-681 (native ETH, ETH-ARB, AVAX, BNB) payment URI, optionally with

@@ -212,6 +212,7 @@ class BtcAdapter(FailoverHttpClient, UtxoTxBuilder):
         a deep one is a sign to wait rather than to build on.
         """
         deficits: dict[str, int] = {}
+        funders: dict[str, tuple[str | None, ...]] = {}
         for utxo in utxos:
             if utxo.confirmed or utxo.txid in deficits:
                 continue
@@ -226,8 +227,13 @@ class BtcAdapter(FailoverHttpClient, UtxoTxBuilder):
                 if parent.confirmed  # mined between the scan and now: nothing to lift
                 else cpfp_deficit(parent.fee, parent.vsize, fee_rate)
             )
+            funders[utxo.txid] = tuple(i.address for i in parent.inputs)
         return [
-            dataclasses.replace(u, ancestor_deficit=deficits[u.txid])
+            dataclasses.replace(
+                u,
+                ancestor_deficit=deficits[u.txid],
+                parent_input_addresses=funders[u.txid],
+            )
             if u.txid in deficits
             else u
             for u in utxos

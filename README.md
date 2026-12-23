@@ -438,7 +438,12 @@ shortfall on top of its own fee, so the parent+child *package* reaches the
 targeted rate — child-pays-for-parent, which is the point: a fee-stuck
 incoming transaction gets dragged into a block by the one you are sending
 now. Confirmed coins are still selected first, and the extra fee may need a
-higher `--max-fee` before the gate will pass it.
+higher `--max-fee` before the gate will pass it. On BTC your own unconfirmed
+change (a parent spending only from this wallet, which nobody else can
+replace) only gets a `note:`; the `WARNING:` is kept for someone else's
+transaction, whose sender can. The note looks one hop back too: a parent of
+yours that itself spent someone else's unconfirmed coins can still be undone
+by that sender.
 
 Two things it does not do: it looks one hop back only (a parent that is
 itself spending unconfirmed money can leave the package short), and it does

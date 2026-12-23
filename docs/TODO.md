@@ -200,12 +200,6 @@ these are the gaps it was knowingly shipped with.
 - **Nothing counts against Bitcoin's ancestor/descendant limits** (25 txs,
   101 kvB). A deep enough chain gets the child rejected by mempool policy at
   broadcast, with no warning beforehand.
-- **Nothing checks whether the parent is ours.** Spending our own unconfirmed
-  change is safe; spending an external RBF-signalling parent is not — it can be
-  replaced, which invalidates our child (benign: the spend never happens, no
-  funds lost). Today the user gets one warning covering both. The wallet could
-  tell them apart: a parent whose inputs are all wallet addresses is our own
-  change. Needs input addresses from `/tx`, which `TxSummary` already carries.
 
 ## Carried over from the early core reviews
 

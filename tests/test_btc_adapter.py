@@ -708,6 +708,28 @@ def test_cpfp_deficits_price_the_unconfirmed_parents_shortfall(monkeypatch):
     assert [u.ancestor_deficit for u in priced] == [0, 800]
 
 
+def test_cpfp_deficits_record_who_funded_the_parent(monkeypatch):
+    """The parent's input addresses tell our own change from someone else's tx."""
+    from swapsack.chains.base import TxEntry
+
+    a = BtcAdapter()
+    parent = dataclasses.replace(
+        _parent(fee=200, vsize=200),
+        inputs=(
+            TxEntry(value=1, address="bc1qowned"),
+            TxEntry(value=2, address=None),
+        ),
+    )
+    monkeypatch.setattr(a, "fetch_tx", lambda txid: parent)
+    utxos = [
+        Utxo(txid="cc" * 32, vout=1, value=150_000, address="bc1qowned"),
+        Utxo(txid="dd" * 32, vout=0, value=5, address="bc1qowned", confirmed=False),
+    ]
+    priced = a.cpfp_deficits(utxos, fee_rate=5)
+    assert priced[0].parent_input_addresses is None  # confirmed: nothing looked up
+    assert priced[1].parent_input_addresses == ("bc1qowned", None)
+
+
 def test_cpfp_deficits_charge_nothing_for_a_parent_that_just_confirmed(monkeypatch):
     a = BtcAdapter()
     monkeypatch.setattr(
