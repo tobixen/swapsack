@@ -137,7 +137,9 @@ zero: USDT-ETH, ETH-ARB, USDC-ARB, AVAX, USDC-AVAX, USDT-AVAX, BNB, DASH, RUNE
   against what went in, each at its own day's price. No node lookup finds
   such a position, so `--lp-yield` walks the whole Midgard history of every
   address `balance` probed for positions and reports a pool whose units net
-  to zero outside the open positions. That is one walk per address per
+  to zero outside the open positions. A withdrawn position is
+  told apart from an open two-sided one that shares its asset address and
+  pool by the memos, and gets its own block. That is one walk per address per
   network: an address probed on both THORChain and Maya (a BTC address, say)
   is walked at both public Midgards. **Privacy:** the node lookups already
   disclose each address, but one by one; this hands each Midgard operator

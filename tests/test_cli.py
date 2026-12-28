@@ -8423,6 +8423,119 @@ def test_lp_yield_does_not_report_an_open_positions_pool_as_closed(monkeypatch):
     assert "closed" not in text
 
 
+def test_lp_yield_reports_a_withdrawn_asset_only_position_beside_an_open_pair(
+    monkeypatch,
+):
+    """One asset address can key a position of its own and be half of a
+    symmetric one in the same pool: withdrawing the first closes it, and the
+    open one's block carries none of its flows."""
+    import dataclasses
+    from datetime import timedelta
+
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    from swapsack.midgard import Coin, LpHistory, LpLeg
+
+    position, history, depths = _lp_fixture()
+    (paired,) = history.actions
+    leg = LpLeg(EVM_ADDRESS.lower(), "CC" * 32, (Coin(USDC_POOL, 700000000),))
+    add = dataclasses.replace(
+        paired,
+        date=paired.date + timedelta(days=1),
+        units=5000,
+        memo=f"+:{USDC_POOL}",
+        inbound=(leg,),
+    )
+    withdraw = dataclasses.replace(
+        add,
+        kind="withdraw",
+        date=add.date + timedelta(days=1),
+        units=-5000,
+        memo=f"-:{USDC_POOL}:10000",
+        inbound=(dataclasses.replace(leg, coins=()),),
+        outbound=(leg,),
+        basis_points=10000,
+    )
+    walk = {
+        PROTOCOL_ADDRESS: history,
+        EVM_ADDRESS: LpHistory(EVM_ADDRESS, (paired, add, withdraw)),
+    }
+    fake = _WalkingMidgard(history, depths, walk)
+    monkeypatch.setattr(midgard, "midgard_client", lambda n, **kw: fake)
+    lines = cli._lp_yield_lines(
+        [("maya", position, 0.113)],
+        None,
+        {},
+        probed={"maya": {EVM_ADDRESS: None, PROTOCOL_ADDRESS: None}},
+    )
+    starts = [i for i, line in enumerate(lines) if line.startswith("+LP maya")]
+    assert len(starts) == 2
+    opened, closed = lines[: starts[1]], lines[starts[1] :]
+    assert "closed" not in "\n".join(opened)
+    assert not any("withdraw" in line for line in opened)
+    assert "closed" in closed[0]
+    assert any("withdraw" in line for line in closed)
+    assert "incomplete" not in "\n".join(lines)
+
+
+def test_lp_yield_reports_a_withdrawn_pair_under_an_unknown_protocol_address(
+    monkeypatch,
+):
+    """The asset address was half of a second symmetric position, under a
+    protocol address the wallet does not know, withdrawn from the asset side:
+    the asset address's own walk is enough to report it closed."""
+    import dataclasses
+    from datetime import timedelta
+
+    import swapsack.cli as cli
+    import swapsack.midgard as midgard
+    from swapsack.midgard import Coin, LpHistory, LpLeg
+
+    other = "maya1otherlpmember00000000000000000000000"
+    position, history, depths = _lp_fixture()
+    (paired,) = history.actions
+    protocol_leg, asset_leg = paired.inbound
+    add = dataclasses.replace(
+        paired,
+        date=paired.date + timedelta(days=1),
+        units=5000,
+        memo=f"+:{USDC_POOL}:{other}",
+        inbound=(dataclasses.replace(protocol_leg, address=other), asset_leg),
+    )
+    withdraw = dataclasses.replace(
+        add,
+        kind="withdraw",
+        date=add.date + timedelta(days=1),
+        units=-5000,
+        memo=f"-:{USDC_POOL}:10000:{USDC_POOL}:{other}",
+        inbound=(dataclasses.replace(asset_leg, coins=()),),
+        outbound=(
+            LpLeg(EVM_ADDRESS.lower(), "DD" * 32, (Coin(USDC_POOL, 700000000),)),
+        ),
+        basis_points=10000,
+    )
+    walk = {
+        PROTOCOL_ADDRESS: history,
+        EVM_ADDRESS: LpHistory(EVM_ADDRESS, (paired, add, withdraw)),
+    }
+    fake = _WalkingMidgard(history, depths, walk)
+    monkeypatch.setattr(midgard, "midgard_client", lambda n, **kw: fake)
+    lines = cli._lp_yield_lines(
+        [("maya", position, 0.113)],
+        None,
+        {},
+        probed={"maya": {EVM_ADDRESS: None, PROTOCOL_ADDRESS: None}},
+    )
+    starts = [i for i, line in enumerate(lines) if line.startswith("+LP maya")]
+    assert len(starts) == 2
+    opened, closed = lines[: starts[1]], lines[starts[1] :]
+    assert not any("withdraw" in line for line in opened)
+    assert "closed" in closed[0]
+    assert any("add" in line for line in closed)
+    assert any("withdraw" in line for line in closed)
+    assert "incomplete" not in "\n".join(lines)
+
+
 def test_lp_yield_prices_a_closed_position_at_its_flows_days(monkeypatch, tmp_path):
     from datetime import UTC, datetime, timedelta
 

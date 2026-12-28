@@ -24,6 +24,7 @@ from swapsack.thorchain import LiquidityPosition
 POOL = "ARB.ETH"
 CACAO = "MAYA.CACAO"
 MEMBER = "maya1lpmember0000000000000000000000000000"
+OTHER_MEMBER = "maya1otherlpmember00000000000000000000000"
 ASSET_ADDR = "0x1111111111111111111111111111111111111111"
 OTHER_ADDR = "0x2222222222222222222222222222222222222222"
 
@@ -58,6 +59,7 @@ def _add(
     asset_addr: str = ASSET_ADDR,
     status: str = "success",
     pool: str = POOL,
+    memo: str = f"+:{POOL}:{MEMBER}",
 ) -> LpAction:
     legs = []
     if cacao:
@@ -71,7 +73,7 @@ def _add(
         height=1,
         date=when,
         units=units,
-        memo=f"+:{POOL}:{MEMBER}",
+        memo=memo,
         inbound=tuple(legs),
         outbound=(),
     )
@@ -302,8 +304,85 @@ def test_an_asset_only_position_is_not_given_a_paired_positions_actions():
     add built the CACAO-keyed position, not the asset-only one."""
     asset_only = _position(protocol_address="", protocol_redeem_value=0)
     symmetric = _add(D0)
-    single = _add(D0 + DAY, cacao=0)
+    single = _add(D0 + DAY, cacao=0, memo=f"+:{POOL}")
     assert member_actions([symmetric, single], asset_only) == [single]
+
+
+def _asset_only_withdraw(when: datetime, memo: str = f"-:{POOL}:10000") -> LpAction:
+    """A withdraw triggered from, and paid to, the asset address alone."""
+    return LpAction(
+        kind="withdraw",
+        status="success",
+        pool=POOL,
+        height=2,
+        date=when,
+        units=-UNITS,
+        memo=memo,
+        inbound=(LpLeg(ASSET_ADDR, "CC" * 32, ()),),
+        outbound=(LpLeg(ASSET_ADDR, "DD" * 32, (Coin(POOL, ETH),)),),
+        basis_points=10000,
+    )
+
+
+@pytest.mark.parametrize(
+    "memo",
+    [
+        f"+:{POOL}",
+        f"+:{POOL}:",
+        f"ADD:{POOL}::ns:0",
+        "",
+        f"=:{CACAO}:{MEMBER}",  # a swap's memo says nothing of the LP record
+    ],
+)
+def test_a_paired_position_is_not_given_an_asset_only_positions_actions(memo):
+    """The network files an add that names no paired address under the asset
+    address alone, a record of its own beside the CACAO-keyed one."""
+    symmetric = _add(D0)
+    single = _add(D0 + DAY, cacao=0, memo=memo)
+    out = _asset_only_withdraw(D0 + 2 * DAY)
+    assert member_actions([symmetric, single, out], _position()) == [symmetric]
+    asset_only = _position(protocol_address="", protocol_redeem_value=0)
+    assert member_actions([symmetric, single, out], asset_only) == [single, out]
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        # The asset leg of a symmetric add, its CACAO leg still to come.
+        _add(D0, cacao=0, units=0, status="pending"),
+        # Only a symmetric add is ever pending, whatever Midgard says of its memo.
+        _add(D0, cacao=0, units=0, status="pending", memo=""),
+        # A withdraw from the asset side that names the pair address.
+        _asset_only_withdraw(D0, memo=f"-:{POOL}:10000:{POOL}:{MEMBER}"),
+    ],
+)
+def test_an_asset_side_action_naming_its_pair_is_the_paired_positions(action):
+    assert member_actions([action], _position()) == [action]
+    asset_only = _position(protocol_address="", protocol_redeem_value=0)
+    assert member_actions([action], asset_only) == []
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        _add(D0, cacao=0, units=0, status="pending", memo=f"+:{POOL}:{OTHER_MEMBER}"),
+        _asset_only_withdraw(D0, memo=f"-:{POOL}:10000:{POOL}:{OTHER_MEMBER}"),
+    ],
+)
+def test_an_action_naming_another_pair_address_is_not_this_positions(action):
+    """One asset address can be half of two symmetric positions in a pool."""
+    assert member_actions([action], _position()) == []
+    other = _position(protocol_address=OTHER_MEMBER)
+    assert member_actions([action], other) == [action]
+    asset_only = _position(protocol_address="", protocol_redeem_value=0)
+    assert member_actions([action], asset_only) == []
+
+
+@pytest.mark.parametrize("pair", [MEMBER.upper(), "somename"])
+def test_a_pair_in_another_case_or_by_name_is_still_the_paired_positions(pair):
+    """Bech32 may be all upper case; a THORName/MAYAName cannot be compared."""
+    out = _asset_only_withdraw(D0, memo=f"-:{POOL}:10000:{POOL}:{pair}")
+    assert member_actions([out], _position()) == [out]
 
 
 def test_evm_addresses_match_whatever_their_case():

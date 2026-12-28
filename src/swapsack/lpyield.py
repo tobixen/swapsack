@@ -155,15 +155,58 @@ def _norm(address: str) -> str:
     return address.lower() if address[:2].lower() == "0x" else address
 
 
+# Per kind: the memo's verbs, and which field after the verb is the pair address.
+_LP_MEMOS: dict[str, tuple[tuple[str, ...], int]] = {
+    "add": (("+", "add"), 1),
+    "withdraw": (("-", "wd", "withdraw"), 3),
+}
+
+
+# A THORName/MAYAName is at most this long; a RUNE/CACAO address is longer.
+_MAX_NAME = 30
+
+
+def _built_from_asset_side(action: LpAction, position: LiquidityPosition) -> bool:
+    """Whether ``action``, in which ``position``'s asset address alone takes
+    part, is on ``position``'s record.
+
+    One asset address can have a record of its own and be half of several
+    symmetric ones, each filed under its RUNE/CACAO address. The memo tells
+    which, by naming that address: ``+:POOL:PAIR`` on an add,
+    ``-:POOL:BPS:ASSET:PAIR`` on a withdraw. No pair is the asset address's own
+    record, except on a pending add, which is always half of a symmetric one.
+
+    Three cases the data cannot settle: a pair given as a THORName/MAYAName,
+    and a pending add that names none, count as this symmetric position's. An
+    add with no memo, or another kind's (a swap's), counts as the asset
+    address's own. Should one be wrong, the units do not add up: an open
+    position's report says so and withholds its figures, and a withdrawn one
+    is not reported. A pending add has no units, so nothing would show there.
+    """
+    verb, *fields = action.memo.split(":")
+    verbs, index = _LP_MEMOS[action.kind]
+    named = verb.lower() in verbs and len(fields) > index
+    pair = fields[index].lower() if named else ""
+    half = action.kind == "add" and action.status == "pending"
+    if not position.protocol_address:
+        return not pair and not half
+    if pair.startswith(("thor1", "maya1")) and len(pair) > _MAX_NAME:
+        return pair == position.protocol_address.lower()
+    return bool(pair) or half
+
+
 def member_actions(
     actions: Iterable[LpAction], position: LiquidityPosition
 ) -> list[LpAction]:
-    """The actions that built ``position``: same pool, and every address
-    taking part is one of the position's own.
+    """The actions that built ``position``: same pool, every address taking
+    part is one of the position's own, and the same key.
 
     Midgard lists an action under every address in it, so the asset address
     of an asset-only position also brings up the symmetric adds it paired
     into a CACAO-keyed position; their CACAO address is not this position's.
+    The other way round, an asset address that is half of a symmetric position
+    may key an asset-only one in the same pool too, or be half of another
+    (:func:`_built_from_asset_side` tells their actions apart).
     """
     own = {_norm(a) for a in (position.asset_address, position.protocol_address) if a}
     kept = []
@@ -175,8 +218,15 @@ def member_actions(
             for leg in (*action.inbound, *action.outbound)
             if leg.address
         }
-        if addresses and addresses <= own:
-            kept.append(action)
+        if not addresses or not addresses <= own:
+            continue
+        # An action the position's RUNE/CACAO address takes part in is on its
+        # record; one of the asset address alone may be on another.
+        if addresses == {_norm(position.asset_address)} and not _built_from_asset_side(
+            action, position
+        ):
+            continue
+        kept.append(action)
     return kept
 
 

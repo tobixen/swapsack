@@ -1074,7 +1074,8 @@ def _lp_yield_lines(
                 ]
                 continue
             # The open positions' own actions are theirs, even when an earlier
-            # round in that pool was withdrawn in full.
+            # round in that pool was withdrawn in full. A position the
+            # same asset address has under another key is not theirs.
             taken = {
                 action
                 for net, position, _ in found

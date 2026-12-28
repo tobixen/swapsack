@@ -511,13 +511,19 @@ under a per-report request cap). What is still open:
 - **Withdrawn positions are found per pool, per network.** A pool whose
   units net to zero outside the open positions is one closed position, all
   its rounds in one block, so two withdrawn positions in one pool under
-  different keys are merged. Finding them walks the whole Midgard history
-  of every probed address, at each network's Midgard it was probed on, one
-  request or more each: a BTC wallet with many used addresses makes many,
-  and a throttled walk marks the pools its address took part in incomplete
-  and says some may be missing (`--no-lp-withdrawn` skips the walk).
-  Midgard's `/v2/member` lists might be cheaper, if they keep withdrawn
-  pools (unchecked).
+  different keys are merged (one beside an *open* symmetric position that
+  shares its asset address is not: `lpyield.member_actions` goes by the
+  memo, and an add Midgard gives no memo for counts as the asset address's
+  own). One under a RUNE/CACAO address the wallet does not know is found
+  through its asset address, but not if any of its adds or withdraws had
+  only the RUNE/CACAO address in it: its units then do not net to zero, and
+  nothing is reported. Finding them walks the whole Midgard history of every
+  probed address, at each network's Midgard it was probed on, one request or
+  more each: a BTC wallet with many used addresses makes many, and a
+  throttled walk marks the pools its address took part in incomplete and
+  says some may be missing (`--no-lp-withdrawn` skips the walk). Midgard's
+  `/v2/member` lists might be cheaper, if they keep withdrawn pools
+  (unchecked).
 - **The `history` side of the EUR-at-the-time work** is not done: the
   price store and sampler it needs (`pricecache.resolve`) now exist, so it is
   the column that remains.
