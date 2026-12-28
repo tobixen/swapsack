@@ -5,6 +5,8 @@ import os
 import time
 
 import pytest
+import requests
+from tronpy.exceptions import ApiError
 
 pytest.importorskip("eth_account")
 
@@ -814,6 +816,28 @@ def test_tron_sign_refuses_the_txid_of_another_transaction(expires_in_ms):
     with pytest.raises(BroadcastError, match="refusing to sign"):
         TronAdapter().sign(built)
     assert built.tx._signature == []
+
+
+@pytest.mark.parametrize(
+    "error", [requests.ConnectionError("gone"), KeyError("txID"), ApiError("busy")]
+)
+def test_tron_sign_reports_a_failing_refresh(error, monkeypatch):
+    built, client = _real_tron_tx(expires_in_ms=5_000)
+
+    def fail(tx):
+        raise error
+
+    monkeypatch.setattr(client, "get_sign_weight", fail)
+    with pytest.raises(BroadcastError, match="could not sign"):
+        TronAdapter().sign(built)
+    assert built.tx._signature == []
+
+
+def test_tron_sign_reports_a_key_the_node_does_not_permit():
+    built, _ = _real_tron_tx(expires_in_ms=50_000)
+    built.tx._permission = {"keys": []}
+    with pytest.raises(BroadcastError, match="could not sign"):
+        TronAdapter().sign(built)
 
 
 def test_tron_sign_refuses_a_transaction_it_cannot_encode():

@@ -634,11 +634,36 @@ class TronAdapter(HttpClient):
         # takes a fresh ref block and expiry; the contract and memo, and so
         # what the verify gate checked, are untouched.  Refresh with some
         # time to spare, so the broadcast does not land just after expiry.
+        import requests
+        from tronpy.exceptions import (
+            ApiError,
+            TransactionError,
+            TvmError,
+            UnknownError,
+            ValidationError,
+        )
         from tronpy.tron import current_timestamp
 
+        # tronpy talks to the node with requests, and trips over an answer that is
+        # not what it expects (LookupError, TypeError). BadKey is a ValueError.
+        node_errors = (
+            requests.RequestException,
+            ApiError,
+            TransactionError,
+            TvmError,
+            UnknownError,
+            ValidationError,
+            LookupError,
+            TypeError,
+            ValueError,
+        )
+        failed = "could not sign the TRON transaction, nothing was sent"
         ttl_ms = built.tx._raw_data["expiration"] - current_timestamp()
         if ttl_ms < _SIGN_MIN_TTL_MS:
-            built.tx.update()
+            try:
+                built.tx.update()
+            except node_errors as exc:
+                raise BroadcastError(f"{failed}: {exc!r}") from exc
         # The signature is over the txid, and tronpy takes that from the node.
         try:
             txid = txid_of(built.tx._raw_data)
@@ -652,7 +677,10 @@ class TronAdapter(HttpClient):
                 f"transaction that was checked has {txid}. Nothing was sent; try "
                 "another node with $SWAPSACK_TRON_API."
             )
-        return [built.tx.sign(built.priv)]
+        try:
+            return [built.tx.sign(built.priv)]
+        except node_errors as exc:
+            raise BroadcastError(f"{failed}: {exc!r}") from exc
 
     def broadcast(self, raws: list) -> str:  # noqa: ANN001 (list of tronpy tx)
         from tronpy.exceptions import (

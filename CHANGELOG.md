@@ -253,6 +253,8 @@ automatically from git tags (PEP 440 / SemVer).
 - **TRON: the txid to sign is computed locally.** It was taken from the node,
   so a dishonest or broken node could have had the wallet sign a different
   transaction than the one that was checked. A mismatch is now refused.
+- **TRON: a node failing at the moment of signing gives an error message**,
+  not a traceback.
 - **`balance` shows USDT-TRON again.** Since 0.2.0 it was left off the sheet
   without a word: no row, no mention under `zero:`, and missing from the
   total. The funds were never affected.
