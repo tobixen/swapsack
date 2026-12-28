@@ -347,13 +347,11 @@ def test_broadcast_posts_to_insight(monkeypatch):
 
 @pytest.mark.network
 def test_live_insight_sees_golden_address_history():
-    # The standard-test-mnemonic 0/0 address has real mainnet history (4 txs,
-    # all spent) — a stable, read-only guard that the Insight API shape and our
-    # parsing still agree.
+    # The standard-test-mnemonic 0/0 address has real mainnet history — a stable,
+    # read-only guard that the Insight API shape and our parsing still agree.
     with DashAdapter() as a:
         info = a.address_info(GOLDEN["m/44'/5'/0'/0/0"])
     assert info.has_history
-    assert info.confirmed == 0
 
 
 def test_parse_insight_takes_the_larger_of_the_two_spellings():
@@ -1071,8 +1069,14 @@ def test_live_blockbook_sees_golden_address_history():
         info = a.address_info(GOLDEN["m/44'/5'/0'/0/0"])
         txs = a.address_txs(GOLDEN["m/44'/5'/0'/0/0"])
     assert info.has_history
-    assert info.confirmed == 0
-    assert len(txs.transactions) == 4
+    # The mnemonic is public, so others use the address: 18 more transactions
+    # turned up on 2026-12-25, and any balance may. The oldest ones stay the same.
+    assert [t.txid[:16] for t in txs.transactions[-4:]] == [
+        "359445e0908226de",
+        "77dc9192a4176903",
+        "f3269c40c4464838",
+        "6d49881892429d6e",
+    ]
 
 
 # The signed raw of BLOCKBOOK_TX (a real mainnet transaction), for the txid.
