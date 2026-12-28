@@ -24,6 +24,7 @@ from eth_account.signers.local import LocalAccount
 
 from swapsack.chains.base import BalanceReport, TxEntry, TxSummary
 from swapsack.chains.history import DEFAULT_TX_LIMIT, AddressTxs, collect_pages
+from swapsack.chains.tron_tx import txid_of
 from swapsack.net import HttpClient
 from swapsack.swap import BroadcastError, Prepared, SwapRequest
 from swapsack.thorchain import Quote
@@ -638,6 +639,19 @@ class TronAdapter(HttpClient):
         ttl_ms = built.tx._raw_data["expiration"] - current_timestamp()
         if ttl_ms < _SIGN_MIN_TTL_MS:
             built.tx.update()
+        # The signature is over the txid, and tronpy takes that from the node.
+        try:
+            txid = txid_of(built.tx._raw_data)
+        except (KeyError, ValueError) as exc:
+            raise BroadcastError(
+                f"refusing to sign: cannot compute the TRON txid ({exc})"
+            ) from exc
+        if built.tx.txid != txid:
+            raise BroadcastError(
+                f"refusing to sign: the node gave the txid {built.tx.txid}, but the "
+                f"transaction that was checked has {txid}. Nothing was sent; try "
+                "another node with $SWAPSACK_TRON_API."
+            )
         return [built.tx.sign(built.priv)]
 
     def broadcast(self, raws: list) -> str:  # noqa: ANN001 (list of tronpy tx)

@@ -1,8 +1,6 @@
 """Tests for TRON address derivation and base58check encoding."""
 
 import copy
-import hashlib
-import json
 import os
 import time
 
@@ -11,7 +9,9 @@ import pytest
 pytest.importorskip("eth_account")
 
 from swapsack.chains.tron import TronAdapter, base58check_encode  # noqa: E402
+from swapsack.chains.tron_tx import txid_of  # noqa: E402
 from swapsack.report import balance_row
+from swapsack.swap import BroadcastError
 
 MNEMONIC = (
     "abandon abandon abandon abandon abandon abandon "
@@ -370,8 +370,6 @@ def test_tron_token_send_gate_flags_tampered_recipient(monkeypatch):
 def test_broadcast_translates_tronpy_error_with_headroom_hint():
     from tronpy.exceptions import ValidationError
 
-    from swapsack.swap import BroadcastError
-
     class _FakeTx:
         txid = "deadbeef"
 
@@ -720,21 +718,20 @@ def test_wallet_history_nets_tron_transfers():
 class _StubTronClient:
     """Answers the two node calls tronpy's ``Transaction.update()`` makes."""
 
-    def __init__(self):
+    def __init__(self, txid=None):
         self.calls = 0
+        self.txid = txid  # what a broken or dishonest node answers
 
     def get_latest_solid_block_id(self):
         self.calls += 1
         return "00" * 6 + "abcd" + "11" * 8 + "22" * 8
 
     def get_sign_weight(self, tx):
-        # A node hashes the protobuf form; any hash of the raw data does here.
-        raw = json.dumps(tx._raw_data, sort_keys=True).encode()
-        txid = hashlib.sha256(raw).hexdigest()
+        txid = self.txid or txid_of(tx._raw_data)
         return {"transaction": {"transaction": {"txID": txid}}}
 
 
-def _real_tron_tx(*, expires_in_ms: int):
+def _real_tron_tx(*, expires_in_ms: int, node_txid: str | None = None):
     from tronpy.keys import PrivateKey, to_hex_address
     from tronpy.tron import Transaction, current_timestamp
 
@@ -765,8 +762,9 @@ def _real_tron_tx(*, expires_in_ms: int):
         "timestamp": now - 120_000,
         "expiration": now + expires_in_ms,
     }
-    client = _StubTronClient()
-    tx = Transaction(raw, client=client, txid="44" * 32, permission=None)
+    client = _StubTronClient(node_txid)
+    txid = node_txid or txid_of(raw)
+    tx = Transaction(raw, client=client, txid=txid, permission=None)
     built = BuiltTronTx(
         tx=tx,
         priv=priv,
@@ -787,6 +785,7 @@ def test_tron_sign_refreshes_an_expired_or_expiring_transaction(expires_in_ms):
     built, client = _real_tron_tx(expires_in_ms=expires_in_ms)
     contract = copy.deepcopy(built.tx._raw_data["contract"])
     data = built.tx._raw_data["data"]
+    txid = built.tx.txid
 
     [signed] = TronAdapter().sign(built)
 
@@ -794,13 +793,32 @@ def test_tron_sign_refreshes_an_expired_or_expiring_transaction(expires_in_ms):
     assert signed._raw_data["contract"] == contract
     assert signed._raw_data["data"] == data
     assert signed._raw_data["expiration"] > current_timestamp() + 30_000
-    assert signed.txid != "44" * 32
+    assert signed.txid != txid
     assert len(signed._signature) == 1
 
 
 def test_tron_sign_leaves_a_fresh_transaction_alone():
     built, client = _real_tron_tx(expires_in_ms=50_000)
+    txid = built.tx.txid
     [signed] = TronAdapter().sign(built)
     assert client.calls == 0
-    assert signed.txid == "44" * 32
+    assert signed.txid == txid
     assert len(signed._signature) == 1
+
+
+@pytest.mark.parametrize("expires_in_ms", [50_000, 5_000])
+def test_tron_sign_refuses_the_txid_of_another_transaction(expires_in_ms):
+    # The signature is over the txid, which tronpy takes from the node, both when
+    # building and when refreshing.
+    built, _ = _real_tron_tx(expires_in_ms=expires_in_ms, node_txid="44" * 32)
+    with pytest.raises(BroadcastError, match="refusing to sign"):
+        TronAdapter().sign(built)
+    assert built.tx._signature == []
+
+
+def test_tron_sign_refuses_a_transaction_it_cannot_encode():
+    built, _ = _real_tron_tx(expires_in_ms=50_000)
+    built.tx._raw_data["scripts"] = "00"
+    with pytest.raises(BroadcastError, match="refusing to sign"):
+        TronAdapter().sign(built)
+    assert built.tx._signature == []
