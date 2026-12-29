@@ -381,6 +381,29 @@ def test_thorchain_is_asked_about_other_bch_destinations(monkeypatch, dest):
         client.quote_swap("ETH.ETH", "BCH.BCH", 10_000_000, dest)
 
 
+@pytest.mark.parametrize(
+    ("dest", "sent"),
+    [
+        (_P2SH20, _P2SH20.split(":", 1)[1]),
+        (_P2SH20.split(":", 1)[1], _P2SH20.split(":", 1)[1]),
+        ("1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu", "1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu"),
+    ],
+)
+def test_thorchain_gets_a_bch_destination_without_its_prefix(monkeypatch, dest, sent):
+    # The node splits the memo at every colon, the prefix's own included.
+    asked = {}
+
+    def ask(_path, *, params, **_kwargs):
+        asked.update(params)
+        raise _NodeAsked
+
+    client = ThorchainClient()
+    monkeypatch.setattr(client, "_get_with_fallback", ask)
+    with pytest.raises(_NodeAsked):
+        client.quote_swap("ETH.ETH", "BCH.BCH", 10_000_000, dest)
+    assert asked["destination"] == sent
+
+
 def test_only_thorchain_refuses_a_32_byte_bch_destination(monkeypatch):
     # The limit is THORChain's decoder, not the address: another network
     # answers for itself.

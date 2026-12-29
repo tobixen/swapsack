@@ -235,6 +235,14 @@ def _cashaddr_untokenize(address: str) -> str:
     return f"{prefix}{sep}{plain}{body[1:-8]}{checksum}"
 
 
+def strip_cashaddr_prefix(address: str) -> str:
+    """``address`` without a leading ``bitcoincash:``; others unchanged.
+
+    For a THORChain memo, whose own separator is the colon.
+    """
+    return address.removeprefix("bitcoincash:")
+
+
 def is_cashaddr_beyond_hash160(address: str) -> bool:
     """Whether a validated BCH ``address`` carries more than a 20-byte hash.
 

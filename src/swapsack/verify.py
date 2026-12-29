@@ -5,15 +5,16 @@ perform, return a list of human-readable problems. An empty list means the
 transaction matches the intended swap exactly and is safe to sign and
 broadcast; a non-empty list MUST block broadcasting. On THORChain a wrong
 vault, amount or memo means irreversible loss of funds, so this gate is
-deliberately strict and dependency-free (easy to read and test) — the one
-import below is a sizing constant from :mod:`swapsack.chains.coins`, which is
-itself pure maths and pulls in no chain library.
+deliberately strict and pulls in no chain library (easy to read and test): it
+imports a sizing constant from :mod:`swapsack.chains.coins` and a string helper
+from :mod:`swapsack.addresses`, both pure Python.
 """
 
 from __future__ import annotations
 
 import dataclasses
 
+from swapsack.addresses import strip_cashaddr_prefix
 from swapsack.chains.coins import P2WPKH
 
 OP_RETURN_MAX_BYTES = 80
@@ -41,7 +42,8 @@ def memo_pays_destination(destination: str, memo: str | bytes) -> bool:
         return True
     if isinstance(memo, bytes):
         return False
-    if destination in memo:
+    address = strip_cashaddr_prefix(destination)  # no memo carries the prefix
+    if address and address in memo:
         return True
     if destination.lower().startswith("0x"):
         return destination.lower() in memo.lower()
@@ -72,7 +74,8 @@ def memo_names_destination(destination: str, memo: str | bytes) -> bool:
     The strict sibling of :func:`memo_pays_destination`, for a memo read back
     off the chain rather than one a quote just returned: the destination is
     *parsed out* and compared whole, so a prefix or any other substring of the
-    memo does not pass. Case is significant except for EVM hex (``0x…``).
+    memo does not pass. Case is significant except for EVM hex (``0x…``), and a
+    ``bitcoincash:`` prefix on ``destination`` is ignored: no memo carries one.
 
     ``memo`` may be the raw OP_RETURN bytes. A Chainflip vault-swap payload is
     decoded and its destination compared with ``destination`` as a 20-byte
@@ -96,7 +99,7 @@ def memo_names_destination(destination: str, memo: str | bytes) -> bool:
         return False
     if destination.lower().startswith("0x"):
         return named.lower() == destination.lower()
-    return named == destination
+    return named == strip_cashaddr_prefix(destination)
 
 
 def _evm_address_bytes(destination: str) -> bytes | None:

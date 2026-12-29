@@ -14,7 +14,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, Any
 
-from swapsack.addresses import is_cashaddr_beyond_hash160
+from swapsack.addresses import is_cashaddr_beyond_hash160, strip_cashaddr_prefix
 from swapsack.net import DEFAULT_RETRIES, FailoverHttpClient
 
 if TYPE_CHECKING:
@@ -592,7 +592,9 @@ class ThorchainClient(FailoverHttpClient):
             "amount": amount,
         }
         if destination is not None:
-            params["destination"] = destination
+            # The memo's fields are separated by colons, so a cashaddr prefix
+            # would push the address out of its own field.
+            params["destination"] = strip_cashaddr_prefix(destination)
         if streaming_interval is not None:
             params["streaming_interval"] = streaming_interval
         if streaming_quantity is not None:

@@ -279,6 +279,10 @@ automatically from git tags (PEP 440 / SemVer).
   Its address decoder knows 20-byte hashes only, which the node reported as
   "THORName doesn't exist". `quote` and `swap` now refuse the address for
   THORChain before asking the node.
+- **A swap to a `bitcoincash:q…` address works.** The colon in the prefix
+  broke THORChain's memo, so the quote failed unless the address was given
+  without its prefix. The prefix is now left out of the request, and
+  `bump --dest` accepts either spelling.
 - **No more minute-long stalls on a network with broken IPv6.** Every
   new connection tried each of a host's IPv6 addresses in turn, with the full
   connect timeout, before falling back to IPv4; on a network that

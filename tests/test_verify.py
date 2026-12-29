@@ -1052,6 +1052,24 @@ def test_memo_names_destination_case_folds_only_evm_hex():
     )
 
 
+def test_memo_pays_destination_ignores_the_cashaddr_prefix():
+    body = "ppawqn2h74a4t50phuza84kdp3794pq3ccvm92p8sh"
+    memo = f"=:BCH.BCH:{body}:0/1/0"
+    assert memo_pays_destination(f"bitcoincash:{body}", memo)
+    assert not memo_pays_destination(f"bitcoincash:q{body[1:]}", memo)
+    assert not memo_pays_destination("bitcoincash:", memo)
+
+
+def test_memo_names_destination_ignores_the_cashaddr_prefix():
+    # A memo never carries it: its fields are separated by colons.
+    body = "ppawqn2h74a4t50phuza84kdp3794pq3ccvm92p8sh"
+    memo = f"=:BCH.BCH:{body}:0/1/0"
+    assert memo_names_destination(body, memo)
+    assert memo_names_destination(f"bitcoincash:{body}", memo)
+    assert not memo_names_destination(f"bitcoincash:{body[:-1]}", memo)
+    assert not memo_names_destination("bitcoincash:", memo)
+
+
 def test_memo_names_destination_reads_a_chainflip_payload():
     dest = "0x" + CF_DEST20.hex()
     assert memo_names_destination(dest, _payload())
