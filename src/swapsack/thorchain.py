@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, Any
 
+from swapsack.addresses import is_cashaddr_beyond_hash160
 from swapsack.net import DEFAULT_RETRIES, FailoverHttpClient
 
 if TYPE_CHECKING:
@@ -572,6 +573,19 @@ class ThorchainClient(FailoverHttpClient):
         tolerance_bps: int | None = DEFAULT_TOLERANCE_BPS,
     ) -> Quote:
         """Fetch a swap quote. ``amount`` is in 1e8 base units of ``from_asset``."""
+        # THORChain's BCH decoder (gcash/bchutil) knows 20-byte hashes only. The
+        # node says so as "THORName doesn't exist", which explains nothing.
+        if (
+            self.path_prefix == "thorchain"
+            and to_asset == "BCH.BCH"
+            and destination is not None
+            and is_cashaddr_beyond_hash160(destination)
+        ):
+            raise ThorchainError(
+                f"THORChain cannot pay the BCH address {destination}: it has a "
+                "32-byte hash (P2SH32), and THORChain only supports 20-byte ones "
+                "— use an address of the ordinary length"
+            )
         params: dict[str, Any] = {
             "from_asset": from_asset,
             "to_asset": to_asset,

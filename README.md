@@ -396,7 +396,9 @@ itself is case-insensitive (`BitcoinCash:q…` is fine), `bitcoincash:`
 included. A BCH CashTokens address (`bitcoincash:z…`/`r…`) is paid in its
 plain `q…`/`p…` form, which is the same address without the "this wallet
 takes tokens" flag. THORChain cannot be handed the token-aware form: it
-decodes an `r…` address as a P2PKH one, and the payout would be lost.
+decodes an `r…` address as a P2PKH one, and the payout would be lost. Nor can
+it pay a BCH address with a 32-byte hash (the longer `p…`/`r…` form some
+contract wallets use), so a swap to one is refused; use a 20-byte address.
 
 Defaults are `--from BTC --to ETH`. `--confirm` prints the freshly-quoted swap
 and asks before broadcasting (`--yes` skips the prompt for automation).

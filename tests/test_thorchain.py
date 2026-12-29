@@ -340,6 +340,55 @@ def test_a_halted_quote_raises_trading_halted():
     assert str(exc.value) == HALTED_BODY["message"]
 
 
+# CashTokens CHIP vectors: a P2SH address with a 32-byte hash, and a 20-byte one.
+_P2SH32 = "bitcoincash:pvqqqqqqqqqqqqqqqqqqqqqqzg69v7ysqqqqqqqqqqqqqqqqqqqqqpkp7fqn0"
+_P2SH20 = "bitcoincash:ppawqn2h74a4t50phuza84kdp3794pq3ccvm92p8sh"
+
+
+class _NodeAsked(Exception):
+    """The request got as far as the node."""
+
+
+def _client_that_must_not_be_asked(monkeypatch, **kwargs) -> ThorchainClient:
+    def asked(*_args, **_kwargs):
+        raise _NodeAsked
+
+    client = ThorchainClient(**kwargs)
+    monkeypatch.setattr(client, "_get_with_fallback", asked)
+    return client
+
+
+@pytest.mark.parametrize("dest", [_P2SH32, _P2SH32.split(":", 1)[1]])
+def test_thorchain_refuses_a_32_byte_bch_destination(monkeypatch, dest):
+    client = _client_that_must_not_be_asked(monkeypatch)
+    with pytest.raises(ThorchainError, match="32-byte") as excinfo:
+        client.quote_swap("ETH.ETH", "BCH.BCH", 10_000_000, dest)
+    assert dest in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "dest",
+    [
+        _P2SH20,
+        _P2SH20.split(":", 1)[1],
+        "1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu",  # legacy base58
+        None,
+    ],
+)
+def test_thorchain_is_asked_about_other_bch_destinations(monkeypatch, dest):
+    client = _client_that_must_not_be_asked(monkeypatch)
+    with pytest.raises(_NodeAsked):
+        client.quote_swap("ETH.ETH", "BCH.BCH", 10_000_000, dest)
+
+
+def test_only_thorchain_refuses_a_32_byte_bch_destination(monkeypatch):
+    # The limit is THORChain's decoder, not the address: another network
+    # answers for itself.
+    client = _client_that_must_not_be_asked(monkeypatch, path_prefix="mayachain")
+    with pytest.raises(_NodeAsked):
+        client.quote_swap("ETH.ETH", "BCH.BCH", 10_000_000, _P2SH32)
+
+
 def test_trading_halted_is_still_a_thorchain_error():
     # swap.py and the backend fallback catch ThorchainError; a halt must keep
     # reaching them.

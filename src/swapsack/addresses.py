@@ -235,6 +235,18 @@ def _cashaddr_untokenize(address: str) -> str:
     return f"{prefix}{sep}{plain}{body[1:-8]}{checksum}"
 
 
+def is_cashaddr_beyond_hash160(address: str) -> bool:
+    """Whether a validated BCH ``address`` carries more than a 20-byte hash.
+
+    In practice that is a 32-byte P2SH address (``p…``/``r…``), valid on BCH
+    since May 2023. A 20-byte hash makes a 42-character body: 34 characters of
+    version byte and hash, and 8 of checksum.
+    """
+    if address.startswith(("1", "3")):  # legacy base58check is always 20 bytes
+        return False
+    return len(address.rpartition(":")[2]) > 42
+
+
 def _is_one_case_form(chain: str, address: str) -> bool:
     """Whether ``address`` is in a bech32 or cashaddr form (case-insensitive).
 

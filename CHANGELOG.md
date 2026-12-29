@@ -275,6 +275,10 @@ automatically from git tags (PEP 440 / SemVer).
   through would lose funds: THORChain's cashaddr decoder reads an `r…`
   address as P2PKH of the script hash (`z…` works only by luck), and Maya
   has no BCH.
+- **A swap to a 32-byte BCH P2SH address says why THORChain cannot do it.**
+  Its address decoder knows 20-byte hashes only, which the node reported as
+  "THORName doesn't exist". `quote` and `swap` now refuse the address for
+  THORChain before asking the node.
 - **No more minute-long stalls on a network with broken IPv6.** Every
   new connection tried each of a host's IPv6 addresses in turn, with the full
   connect timeout, before falling back to IPv4; on a network that
