@@ -1,7 +1,8 @@
 # Monero (XMR) support — design notes
 
-Status: **not started; plan proposed 2026-10-22** (see "Plan" below, which
-supersedes the open decisions D1/D2). Monero does not fit the wallet's
+Status: **keys and addresses are derived (`chains/monero_keys.py`), but no
+command uses them yet**; the rest follows the plan of 2026-10-22 (see "Plan"
+below, which supersedes the open decisions D1/D2). Monero does not fit the wallet's
 existing model; this note records the analysis and the plan.
 
 THORChain's XMR pool is not live yet. v3.21.0 carries the integration but
@@ -111,11 +112,10 @@ private spend key (24 words + a checksum word). Whatever scheme derives the
 spend key from the BIP39 seed, `show-seed --asset XMR` can print those 25
 words, and they restore in monero-wallet-cli, the GUI, Feather and Cake. So
 the derivation only needs to be deterministic and documented, not to match
-another wallet. Preferred: Trezor's scheme (SLIP-10 ed25519 at
-`m/44'/128'/0'`, the derived key keccak-hashed, then reduced mod l; Ledger's
-differs), *if* a published seed→address vector can be found to pin it;
-otherwise a self-consistent scheme, documented. Whatever the scheme, the
-spend key must be reduced mod l, or the 25 words encode a non-canonical key.
+another wallet. It does match one: `chains/monero_keys.py` follows Trezor's
+scheme (SLIP-10 ed25519 at `m/44'/128'/0'`, the derived private key reduced mod
+l; Ledger's differs), pinned in the tests by the addresses in Trezor's own
+device tests. Reduced, or the 25 words would encode a non-canonical key.
 
 Also store a **restore height** (chain height at first derivation) in the
 keystore metadata, or every restore scans from 2014. The legacy 25 words
@@ -144,7 +144,7 @@ keystore.
 | phase | what | network | estimate |
 |---|---|---|---|
 | Dest | XMR as swap **destination**: accept primary (`4…`) and subaddresses (`8…`), reject integrated ones (they also start with `4`: tell them apart by length/network byte) (THORChain refuses them, see https://gitlab.com/thorchain/thornode/-/merge_requests/5111); require a refund address; testable offline against quote fixtures | none | 2–3 h |
-| A | keys, primary address, subaddresses, 25-word `show-seed`, restore height; derivation vectors pinned in tests. `monero` on PyPI (1.1.1, last release 2022-09) does seed/keys/addresses in pure Python; vendoring ed25519 + Monero base58 (~200 lines) is the alternative | none | 4–6 h |
+| A | keys, primary address, subaddresses (done, on PyNaCl, which is a dependency already); 25-word `show-seed`, restore height (left). `monero` on PyPI (1.1.1, last release 2022-09) served as a second source of test vectors only | none | 2–3 h left |
 | B | wallet-rpc seam: connect or spawn, `generate_from_keys` with restore height, `balance` (locked vs unlocked; received XMR is locked for 10 blocks) | wallet-rpc | 6–8 h |
 | C | send: `transfer` with `do_not_relay=true, get_tx_metadata=true`, verify recipient and amount (`verify_monero_send`), then `relay_tx`. Weaker than the BTC gate: it checks wallet-rpc's own report, not a tx we built | wallet-rpc | 4–6 h |
 | E | Monero **stagenet** end-to-end (public stagenet nodes + faucet), README/CHANGELOG | stagenet | 3–4 h |
