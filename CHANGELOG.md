@@ -96,6 +96,12 @@ automatically from git tags (PEP 440 / SemVer).
   with real funds; sending, swapping from ADA and withdrawing have not yet, so
   start small.
 
+- **`add-liquidity --address`** picks the BTC, DASH or ZEC address to add
+  from. An add on these chains is now spent from one address only (by default
+  the one with the most to spend), and its change goes back there, as does
+  that of a withdraw, so a later withdraw seldom needs that address funded
+  first. An add larger than any single address holds is refused; gather the
+  coins on one first.
 - **`withdraw-liquidity --address`** picks which position to withdraw when
   several of your BTC, DASH or ZEC addresses hold one in the same pool. It
   also reaches a position held by such an address when you have a RUNE- or

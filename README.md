@@ -151,14 +151,20 @@ zero: USDT-ETH, ETH-ARB, USDC-ARB, AVAX, USDC-AVAX, USDT-AVAX, BNB, DASH, RUNE
 remove liquidity on a THORChain pool.  By adding liquidity one will earn a share of that pool's swap fees, but it's not without risks.  As of 2026-06-28 THORChain rejects new liquidity for all assets, probably due to a switch to protocol-owned liquidity (POL).  It's still possible to use `add-liquidity --backend maya`.
 
 A single-sided **BTC, DASH or ZEC** position belongs to the address that sent
-the add, and only a withdraw sent *from that address* reaches it.  The add
-usually spends that address empty (its change goes elsewhere), so
-`withdraw-liquidity` often has nothing there to send the trigger from: it then
-sends nothing, names the address and suggests a `swapsack send` to fund it
-first.  If several of your addresses hold a position in the pool, pick one with
-`--address`; each takes its own withdraw, and the summary you confirm names
-the positions it leaves untouched.  ADA needs none of this, since its
-liquidity always uses your first address and keeps the change there.
+the add, and only a withdraw sent *from that address* reaches it.  An add is
+therefore spent from a single address, and its change goes back there: the one
+with the most to spend, or the one you pick with `--address` (to top up a
+position, say).  `--amount max` with coins on several addresses needs
+`--address`, or the coins gathered on one address first.
+
+If the holding address has too little all the same (after `--amount max`, a
+`send` or `swap` that spent its coins, or an add made by an older version),
+`withdraw-liquidity` sends nothing, names the address and suggests a `swapsack
+send` to fund it first.  If several of your
+addresses hold a position in the pool, pick one with `--address`; each takes
+its own withdraw, and the summary you confirm names the positions it leaves
+untouched.  ADA needs none of this, since its liquidity always uses your first
+address and keeps the change there.
 
 For bigger amounts, *double-sided* (symmetric) liquidity is preferable to
 single-sided: it enters at the current pool ratio and so takes **no entry

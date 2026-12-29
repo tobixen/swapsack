@@ -3692,6 +3692,16 @@ def cmd_add_liquidity(args: argparse.Namespace) -> int:
     from swapsack.liquidity import add_liquidity_memo
 
     pool = ASSET[args.asset]
+    if getattr(args, "address", None) is not None:
+        if getattr(args, "symmetric", False) or getattr(args, "protocol_only", False):
+            print(
+                "--address picks the address a single-sided add is spent from; it "
+                "cannot be combined with --symmetric or --protocol-only",
+                file=sys.stderr,
+            )
+            return 2
+        if not _lp_address_ok(args, pool, adding=True):
+            return 2
     if getattr(args, "symmetric", False):
         return _liquidity_symmetric(args, pool)
     if getattr(args, "protocol_only", False):
@@ -3720,7 +3730,7 @@ def cmd_withdraw_liquidity(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    if args.address is not None and not _withdraw_address_ok(args, pool):
+    if args.address is not None and not _lp_address_ok(args, pool):
         return 2
     # Also before the keystore: a paused or halted network fails the trigger
     # on-chain whichever side it is sent from, and the fee is spent.
@@ -3757,12 +3767,22 @@ def cmd_withdraw_liquidity(args: argparse.Namespace) -> int:
     return _liquidity(args, memo=memo, amount=None, credentials=credentials)
 
 
-def _withdraw_address_ok(args: argparse.Namespace, pool: str) -> bool:
-    """Check ``--address`` and store its canonical form; print why if unusable."""
+def _lp_address_ok(
+    args: argparse.Namespace, pool: str, *, adding: bool = False
+) -> bool:
+    """Check ``--address`` and store its canonical form; print why if unusable.
+
+    ``adding`` leaves out the chains whose adapter picks an add's address (ADA).
+    """
     chain = pool.split(".", 1)[0]
-    if chain not in _UTXO_ADAPTERS:
+    chains = [
+        name
+        for name, factory in _UTXO_ADAPTERS.items()
+        if not (adding and getattr(factory(args), "lp_receive_address_only", False))
+    ]
+    if chain not in chains:
         print(
-            f"--address only applies to {', '.join(_UTXO_ADAPTERS)}, not {args.asset}",
+            f"--address only applies to {', '.join(chains)}, not {args.asset}",
             file=sys.stderr,
         )
         return False
@@ -4035,6 +4055,18 @@ def _liquidity_utxo(
             except SwapAborted as exc:
                 print(f"ABORTED: {exc}", file=sys.stderr)
                 return 1
+        elsewhere = 0  # spendable, but not on the address an add is pinned to
+        pinned = None
+        if utxos and memo.startswith("+"):
+            total = sum(u.value for u in utxos)
+            try:
+                utxos, pinned = _add_source_utxos(
+                    args, adapter, records, utxos, sweep=sweep
+                )
+            except SwapAborted as exc:
+                print(f"ABORTED: {exc}", file=sys.stderr)
+                return 1
+            elsewhere = total - sum(u.value for u in utxos)
         if not utxos:
             print(
                 f"no spendable {adapter.chain} (add needs funds; withdraw needs "
@@ -4042,7 +4074,10 @@ def _liquidity_utxo(
                 file=sys.stderr,
             )
             return 1
-        change_address = adapter.derive_address(mnemonic, adapter.change_path)
+        # The position's address keeps the change of an add and of a withdraw:
+        # what is left of the position can only be withdrawn from there.
+        holder = utxos[0].address if memo.startswith("-") else pinned
+        change_address = holder or adapter.derive_address(mnemonic, adapter.change_path)
         utxos = _price_unconfirmed(
             adapter, utxos, fee_rate, owned={a for _, a, _ in records}
         )
@@ -4078,8 +4113,25 @@ def _liquidity_utxo(
             # build_and_verify_deposit; catch it here so the user sees ABORTED,
             # not a raw traceback.
             print(f"ABORTED: {exc}", file=sys.stderr)
+            if elsewhere and isinstance(exc, InsufficientFunds):
+                print(
+                    f"an add is spent only from {pinned}; another "
+                    f"{elsewhere / THORCHAIN_UNIT:.8f} {adapter.chain} sits on "
+                    f"other addresses of yours. Send it there first, or add less",
+                    file=sys.stderr,
+                )
+            if memo.startswith("-") and isinstance(exc, InsufficientFunds):
+                hint = _funding_hint(adapter, thor, memo, holder, fee_rate)
+                print(
+                    f"the withdraw must come from {holder}, so fund it first{hint}",
+                    file=sys.stderr,
+                )
             return 1
         vault = adapter.display_address(prepared.plan.inbound_address)
+        if pinned:
+            print(
+                f"add:     the {memo.split(':')[1]} position will be held by {pinned}"
+            )
         if memo.startswith("-"):
             # The memo is the same for every position in the pool; the sender
             # decides which one goes, so the user must see it before confirming.
@@ -4103,6 +4155,58 @@ def _liquidity_utxo(
         )
         print(f"{label} fee: {prepared.built.fee} {rate}{eur}{_fee_note(prepared)}")
         return _confirm_and_execute(prepared, adapter, args)
+
+
+def _add_source_utxos(
+    args: argparse.Namespace,
+    adapter,  # noqa: ANN001 (any UTXO-chain adapter)
+    records: list,
+    utxos: list[Utxo],
+    *,
+    sweep: bool,
+) -> tuple[list[Utxo], str | None]:
+    """The UTXOs a liquidity add may spend, and the one address they are on.
+
+    The position belongs to the address of the deposit's first input, and only
+    a withdraw sent from that address reaches it. Spending a single address
+    decides which one that is, and the change going back to it can pay for the
+    withdraw, if there is enough of it. The address is ``--address``, or else
+    the one with the most to spend.
+
+    The address is ``None`` for an adapter that pins its deposits itself
+    (``lp_receive_address_only``: ADA).
+    Raises :class:`SwapAborted` when ``--address`` cannot be used, or when
+    ``--amount max`` would leave another address out unasked.
+    """
+    wanted = args.address
+    if getattr(adapter, "lp_receive_address_only", False):
+        if wanted is not None:
+            raise SwapAborted(
+                f"--address cannot be used to add {adapter.chain}: its liquidity "
+                f"always uses your first address"
+            )
+        return utxos, None
+    if wanted is not None and wanted not in {address for _, address, _ in records}:
+        raise SwapAborted(
+            f"{wanted} is not one of your {len(records)} used {adapter.chain} addresses"
+        )
+    totals: dict[str, int] = {}
+    for u in utxos:
+        totals[u.address] = totals.get(u.address, 0) + u.value
+    if wanted is not None and wanted not in totals:
+        raise SwapAborted(f"{wanted} has no spendable {adapter.chain}")
+    if wanted is None and sweep and len(totals) > 1:
+        listed = ", ".join(
+            f"{address}: {value / THORCHAIN_UNIT:.8f}"
+            for address, value in totals.items()
+        )
+        raise SwapAborted(
+            f"an add is spent from one address, and your {adapter.chain} is on "
+            f"{len(totals)} ({listed}). Send it all to one of them first, or pick "
+            f"one with --address to add all it holds"
+        )
+    source = wanted or max(totals, key=totals.__getitem__)
+    return [u for u in utxos if u.address == source], source
 
 
 def _withdraw_trigger_utxos(
@@ -6584,6 +6688,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="EXPERIMENTAL: add RUNE/CACAO alone to the --asset pool; --amount "
         "is then RUNE (thorchain) or CACAO (maya). Takes entry slip, and "
         "withdraws entirely as RUNE/CACAO",
+    )
+    s.add_argument(
+        "--address",
+        help="add from this address of yours, which will then hold the position "
+        "(BTC/DASH/ZEC; default: the one with the most to spend)",
     )
     _add_liquidity_backend_arg(s)
     _add_broadcast_args(s)

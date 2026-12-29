@@ -7618,10 +7618,13 @@ def _wire_utxo_withdraw(
     lookup_error=None,
     lookup_error_for=None,
     inbound_error=None,
+    prepare_error=None,
     address=None,
     built=False,
+    sweep=False,
+    receive_address_only=False,
 ):
-    """Run `_liquidity_utxo`'s withdraw against fakes; return what it reached.
+    """Run `_liquidity_utxo` against fakes; return what it reached.
 
     ``balances`` maps each used address to the sats it holds (0 = used, empty).
     ``holder`` is one address, or a dict of each holder's pool units;
@@ -7640,6 +7643,7 @@ def _wire_utxo_withdraw(
         account = "m/84'/0'/0'"
         change_path = "m/84'/0'/0'/1/0"
         amount_step = 1
+        lp_receive_address_only = receive_address_only
 
         def __enter__(self):
             return self
@@ -7696,6 +7700,8 @@ def _wire_utxo_withdraw(
 
     def fake_prepare(**kwargs):
         seen["prepared"].append(kwargs)
+        if prepare_error is not None:
+            raise prepare_error
         if not built:
             raise cli.SwapAborted("stop here")
         return SimpleNamespace(
@@ -7708,8 +7714,11 @@ def _wire_utxo_withdraw(
     monkeypatch.setattr("swapsack.chains.scan.scan_account", fake_scan)
     monkeypatch.setattr(cli, "_liquidity_client", lambda args: FakeClient())
     monkeypatch.setattr("swapsack.swap.prepare_liquidity", fake_prepare)
-    argv = ["withdraw-liquidity", "--asset", "BTC", "--backend", "maya"]
-    argv += ["--bps", memo.split(":")[2]] if memo.startswith("-") else []
+    if memo.startswith("-"):
+        argv = ["withdraw-liquidity", "--bps", memo.split(":")[2]]
+    else:
+        argv = ["add-liquidity", "--amount", "max" if sweep else "0.001"]
+    argv += ["--asset", "BTC", "--backend", "maya"]
     argv += ["--no-price-check"]
     if address is not None:
         argv += ["--address", address]
@@ -7719,6 +7728,7 @@ def _wire_utxo_withdraw(
         lambda args, passphrase="": FakeBtc(),
         memo=memo,
         amount=amount,
+        sweep=sweep,
         credentials=(MNEMONIC, ""),
     )
     return rc, seen
@@ -7967,17 +7977,173 @@ def test_withdraw_utxo_hint_survives_an_inbound_lookup_failure(monkeypatch, caps
     assert "lookup failed" in err
 
 
-def test_add_liquidity_utxo_makes_no_position_lookup(monkeypatch):
-    # The sender rule is a withdraw's; an add spends as before.
-    rc, seen = _wire_utxo_withdraw(
+# --- a UTXO liquidity add stays on one address ------------------------------
+# The position belongs to the address of the deposit's first input, and only a
+# withdraw sent from there reaches it: spending several addresses left it on
+# whichever came first, and sending the change elsewhere left that one empty.
+
+
+def _wire_utxo_add(monkeypatch, **kwargs):
+    kwargs = {"memo": "+:BTC.BTC", "amount": 100_000, **kwargs}
+    return _wire_utxo_withdraw(monkeypatch, **kwargs)
+
+
+def test_add_liquidity_utxo_spends_one_address_and_returns_change_there(monkeypatch):
+    _, seen = _wire_utxo_add(monkeypatch, balances={HOLDER: 50_000, OTHER: 2_000_000})
+    (kwargs,) = seen["prepared"]
+    assert {u.address for u in kwargs["scanned_utxos"]} == {OTHER}  # the richest
+    assert kwargs["change_address"] == OTHER
+    assert seen["queried"] == []  # finding existing positions is not its job
+
+
+def test_add_liquidity_utxo_address_picks_the_source(monkeypatch):
+    _, seen = _wire_utxo_add(
+        monkeypatch, balances={HOLDER: 500_000, OTHER: 2_000_000}, address=HOLDER
+    )
+    (kwargs,) = seen["prepared"]
+    assert {u.address for u in kwargs["scanned_utxos"]} == {HOLDER}
+    assert kwargs["change_address"] == HOLDER
+
+
+@pytest.mark.parametrize(
+    ("address", "problem"),
+    [("bc1qstranger", "not one of"), (HOLDER, "no spendable BTC")],
+)
+def test_add_liquidity_utxo_refuses_a_useless_address(
+    monkeypatch, capsys, address, problem
+):
+    rc, seen = _wire_utxo_add(
+        monkeypatch, balances={HOLDER: 0, OTHER: 2_000_000}, address=address
+    )
+    assert rc == 1
+    assert seen["prepared"] == []
+    err = capsys.readouterr().err
+    assert address in err and problem in err
+
+
+def test_add_liquidity_utxo_max_refuses_to_leave_other_addresses_out(
+    monkeypatch, capsys
+):
+    rc, seen = _wire_utxo_add(
+        monkeypatch,
+        balances={HOLDER: 50_000, OTHER: 2_000_000},
+        amount=None,
+        sweep=True,
+    )
+    assert rc == 1
+    assert seen["prepared"] == []
+    err = capsys.readouterr().err
+    assert OTHER in err and "--address" in err
+
+
+def test_add_liquidity_utxo_max_with_address_takes_all_of_that_address(monkeypatch):
+    _, seen = _wire_utxo_add(
+        monkeypatch,
+        balances={HOLDER: 50_000, OTHER: 2_000_000},
+        amount=None,
+        sweep=True,
+        address=HOLDER,
+    )
+    (kwargs,) = seen["prepared"]
+    assert kwargs["amount"] == 50_000 - 800
+    assert {u.address for u in kwargs["scanned_utxos"]} == {HOLDER}
+
+
+def test_add_liquidity_utxo_says_when_the_rest_is_on_other_addresses(
+    monkeypatch, capsys
+):
+    from swapsack.chains.coins import InsufficientFunds
+
+    rc, _ = _wire_utxo_add(
+        monkeypatch,
+        balances={HOLDER: 90_000, OTHER: 80_000},
+        prepare_error=InsufficientFunds("need more"),
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "need more" in err
+    assert f"only from {HOLDER}" in err and "0.00080000 BTC" in err
+
+
+def test_add_liquidity_utxo_names_the_address_that_will_hold_the_position(
+    monkeypatch, capsys
+):
+    rc, _ = _wire_utxo_add(monkeypatch, balances={HOLDER: 500_000}, built=True)
+    assert rc == 0
+    assert f"position will be held by {HOLDER}" in capsys.readouterr().out
+
+
+def test_add_liquidity_leaves_the_choice_to_an_adapter_with_a_fixed_address(
+    monkeypatch, capsys
+):
+    # ADA: its adapter spends the receive address only, whatever is richest.
+    balances = {HOLDER: 500_000, OTHER: 2_000_000}
+    _, seen = _wire_utxo_add(monkeypatch, balances=balances, receive_address_only=True)
+    (kwargs,) = seen["prepared"]
+    assert {u.address for u in kwargs["scanned_utxos"]} == {HOLDER, OTHER}
+    rc, seen = _wire_utxo_add(
+        monkeypatch, balances=balances, receive_address_only=True, address=OTHER
+    )
+    assert rc == 1 and seen["prepared"] == []
+    assert "--address" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["--asset", "ETH"], ["--asset", "BTC", "--protocol-only"]],
+)
+def test_add_liquidity_address_is_refused_where_it_means_nothing(
+    monkeypatch, capsys, extra
+):
+    monkeypatch.setattr(cli, "_load_mnemonic", lambda args: pytest.fail("asked"))
+    args = build_parser().parse_args(
+        ["add-liquidity", "--amount", "1", "--backend", "maya"]
+        + ["--address", HOLDER, *extra]
+    )
+    assert cli.cmd_add_liquidity(args) == 2
+    assert "--address" in capsys.readouterr().err
+
+
+def test_withdraw_utxo_returns_change_to_the_holder(monkeypatch):
+    # A partial withdraw leaves a position there, and the next trigger must
+    # come from the same address.
+    _, seen = _wire_utxo_withdraw(
         monkeypatch,
         balances={OTHER: 2_000_000, HOLDER: 50_000},
-        memo="+:BTC.BTC",
-        amount=100_000,
+        memo="-:BTC.BTC:5000",
     )
-    assert seen["queried"] == []
     (kwargs,) = seen["prepared"]
-    assert {u.address for u in kwargs["scanned_utxos"]} == {OTHER, HOLDER}
+    assert kwargs["change_address"] == HOLDER
+
+
+def test_withdraw_utxo_with_too_little_suggests_funding_the_holder(monkeypatch, capsys):
+    from swapsack.chains.coins import InsufficientFunds
+
+    rc, _ = _wire_utxo_withdraw(
+        monkeypatch,
+        balances={OTHER: 2_000_000, HOLDER: 8_000},
+        prepare_error=InsufficientFunds("have 8000"),
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "have 8000" in err
+    assert f"swapsack send --asset BTC --amount 0.00021602 {HOLDER}" in err
+
+
+def test_add_liquidity_address_is_refused_for_ada_before_the_passphrase(
+    monkeypatch, capsys
+):
+    from swapsack.chains.cardano import AdaAdapter
+
+    monkeypatch.setattr(cli, "_load_mnemonic", lambda args: pytest.fail("asked"))
+    address = AdaAdapter().derive_address(MNEMONIC)
+    for asset in ("ADA", "ETH"):
+        args = build_parser().parse_args(
+            ["add-liquidity", "--amount", "10", "--backend", "maya"]
+            + ["--asset", asset, "--address", address]
+        )
+        assert cli.cmd_add_liquidity(args) == 2
+        assert "applies to BTC, DASH, ZEC, not" in capsys.readouterr().err
 
 
 def test_symmetric_add_whose_protocol_leg_failed_in_its_block(monkeypatch, capsys):

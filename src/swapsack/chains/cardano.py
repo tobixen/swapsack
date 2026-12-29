@@ -173,6 +173,8 @@ class AdaAdapter(HttpClient, GatedTxBuilder):
     change_path = CHANGE_PATH
     # The ADA.ADA pool exists only on Maya.
     lp_backends = ("maya",)
+    # build_and_verify_deposit picks the address an LP deposit is spent from.
+    lp_receive_address_only = True
     memo_max_bytes = MEMO_MAX_BYTES
     # Smallest amount step in 1e-8 units, for an amount computed rather than
     # typed (an LP withdraw's dust+step trigger). Declared per class, never

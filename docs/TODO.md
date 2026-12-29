@@ -630,13 +630,6 @@ and a weekend rule for the metals, whose markets close.
   this is latent. A token add is not checked either: its amount is in the
   token, the threshold in the native coin.
 
-- **UTXO liquidity adds leave the position on an address they empty.** A
-  BTC/DASH/ZEC add spends from any of the wallet's addresses and sends change
-  to the change address, so the position sits on the add's first input
-  address, usually emptied by the add. `withdraw-liquidity` then has to be
-  told to fund that address first. Fix: pin a UTXO add to one address, as the
-  ADA adapter already does (spend from it, change back to it).
-
 - **The Cloudflare error-code match is tested only against a reconstructed
   page.** `net.py` finds the code in `<span class="cf-error-code">`, but the
   fixture in `tests/test_net.py`
