@@ -34,7 +34,7 @@ Changed, in the order it bites:
 | amount | the vault output's value | `msg.value`, or an `xSwapToken` argument |
 | refund address | the change output | stated explicitly, and gated as ours |
 | floor | `min_output_amount` (absolute) | `min_price` (a rate) |
-| destination width | fixed 20 bytes → EVM only | length-prefixed → EVM **or Bitcoin** |
+| destination width | fixed 20 bytes → EVM or Tron | length-prefixed → EVM, Tron **or Bitcoin** |
 | readback RPC | `cf_decode_vault_swap_parameter` | **none** |
 | `--amount max` | impossible (needs change) | fine |
 
@@ -74,8 +74,10 @@ plus `source_token_address` for the token form. Vault contracts (in
 - Ethereum `0xf5e10380213880111522dd0efd3dbb45b9f62bcc`
 - Arbitrum `0x79001a5e762f3befc8e5871b42f6734e00498920`
 
-Chain ids: Ethereum 1, Bitcoin 3, Arbitrum 4, Solana 5. Asset ids: ETH 1,
-FLIP 2, USDC 3, BTC 5, ARB-ETH 6, ARB-USDC 7, USDT 8, SOL 9, SOL-USDC 10.
+Chain ids: Ethereum 1, Bitcoin 3, Arbitrum 4, Solana 5, Tron 7. Asset ids:
+ETH 1, FLIP 2, USDC 3, BTC 5, ARB-ETH 6, ARB-USDC 7, USDT 8, SOL 9, SOL-USDC
+10, TRX 17, TRON-USDT 18. A Tron destination is the 20 bytes behind the `0x41` prefix of the base58check
+address, in `dstAddress` as in the Bitcoin payload (probed 2026-12-30).
 
 ## `cfParameters`, mapped byte by byte
 
@@ -170,9 +172,8 @@ have to move.
   swapping pallet, or watching one real swap refund and one fill, would settle
   it and could relax the floor slightly.
 - **A Solana source**, which is a program instruction and another key entirely,
-  and **Tron/Solana destinations**, which need base58check and a 32-byte
-  address the gate can reproduce. Both are listed and quotable today and settle
-  nowhere.
+  and **Solana destinations**, which need a 32-byte address the gate can
+  reproduce.
 - **An allowance left behind.** A token source is two transactions, and if the
   Vault call fails after the approve, an exact-amount allowance to the Vault
   remains. The same is true of the THORChain token path, and the CLI warns

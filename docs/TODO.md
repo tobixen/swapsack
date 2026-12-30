@@ -257,12 +257,11 @@ labels, not lookups.
   has been broadcast, though everything short of it is covered by opt-in
   network tests that encode against mainnet and gate a real unsigned tx.
 
-  What remains: **a Solana source** (a program instruction, and another key)
-  and **Tron/Solana destinations** are the last quote-but-do-not-settle cases,
-  and each says so out loud when it was the cheaper route; a **base58check
-  decoder** so a Tron destination can be gated (Solana also needs the 60-byte
-  payload variant); **`min_price`'s exact comparands**, which are read strictly
-  rather than known — reading the swapping pallet would settle it and could
+  What remains: **a Tron source** is the last quote-but-does-not-settle case,
+  and says so out loud when it was the cheaper route; **Solana** is not
+  supported at all: as a source it takes a program instruction and another key,
+  as a destination the 60-byte payload variant; **`min_price`'s exact
+  comparands**, which are read strictly rather than known — reading the swapping pallet would settle it and could
   relax the floor slightly; and `cf_swap_rate_v2/v3` as a node-native quote
   source, which would drop the hosted service as a dependency.
 

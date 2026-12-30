@@ -24,9 +24,14 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Added
 
+- **Chainflip swaps can pay out on Tron**, in TRX or USDT-TRON, from BTC,
+  ETH, ARB and their tokens. They used to be quoted only. `status` and
+  `bump` show such a payout as its `T…` address, and `bump --dest` checks
+  it. The encoding is checked against mainnet; no such swap has been sent
+  yet.
 - **`bump --dest <address>`: re-check where a bumped swap pays out.** The
   memo of the deposit being replaced is parsed back (a Chainflip payload
-  decoded, which only names `0x` EVM addresses) and must name exactly that
+  decoded) and must name exactly that
   address — a plain send must pay it — or the replacement is refused before
   signing. Without `--dest` the summary
   now shows the destination the memo names.

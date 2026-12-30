@@ -118,6 +118,22 @@ TOKEN_CALLDATA = bytes.fromhex(
     "0d000000"
 )
 TOKEN_AMOUNT = 1000 * 10**6
+
+# 0.1 ETH -> TRX at TRON_DEST, min_price 1; recorded on 2026-12-30.
+TRON_DEST = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8"
+TRON_CALLDATA = bytes.fromhex(
+    "dd68734500000000000000000000000000000000000000000000000000000000"
+    "0000000700000000000000000000000000000000000000000000000000000000"
+    "0000008000000000000000000000000000000000000000000000000000000000"
+    "0000001100000000000000000000000000000000000000000000000000000000"
+    "000000c000000000000000000000000000000000000000000000000000000000"
+    "000000145cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb0000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "000000600164000000000000000000000000000000000000000000dead010000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0070d0cd75a367987344a3896a18e1510e5429ca5e88357b6c2a2e306b387738"
+    "0d000000"
+)
 TOKEN_MIN_PRICE = (10**17 << PRICE_FRACTIONAL_BITS) // (1000 * 10**6)
 
 
@@ -215,11 +231,10 @@ def test_an_evm_source_can_pay_bitcoin():
     assert can_settle_vault_swap(USDC, BTC)
 
 
-def test_a_bitcoin_source_cannot_pay_bitcoin_or_any_non_evm_chain():
+def test_a_bitcoin_source_cannot_pay_bitcoin():
     # The 48-byte OP_RETURN payload has a fixed 20-byte destination field, so a
     # Bitcoin source can only reach a chain whose addresses are 20 bytes.
     assert not can_settle_vault_swap(BTC, BTC)
-    assert not can_settle_vault_swap(BTC, TRX)
 
 
 def test_both_source_shapes_can_pay_an_evm_chain():
@@ -231,8 +246,14 @@ def test_a_source_with_no_vault_swap_shape_settles_nowhere():
     assert not can_settle_vault_swap(TRX, ETH)
 
 
+def test_both_source_shapes_can_pay_tron():
+    # Tron's 20-byte account hash fits either encoding.
+    assert can_settle_vault_swap(BTC, TRX)
+    assert can_settle_vault_swap(ETH, TRX)
+
+
 def test_a_destination_the_gate_cannot_reproduce_settles_nowhere():
-    assert not can_settle_vault_swap(ETH, TRX)
+    assert not can_settle_vault_swap(ETH, "SOL.SOL")
 
 
 def test_every_evm_vault_chain_has_a_chain_id():
@@ -503,6 +524,21 @@ def test_the_stub_calldata_matches_the_live_chainflip_encodings():
         )
         == TOKEN_CALLDATA
     )
+    assert (
+        _build_calldata(
+            dest_chain=VAULT_SWAP_CHAIN_IDS["Tron"],
+            dest_asset=VAULT_SWAP_ASSET_IDS[TRX],
+            destination=destination_bytes(TRX, TRON_DEST),
+            parameters=_build_parameters(price=1),
+        )
+        == TRON_CALLDATA
+    )
+
+
+def test_prepare_can_pay_tron_from_an_evm_source():
+    swap = _prepare(to_asset=TRX, destination=TRON_DEST)
+    assert swap.destination_bytes == destination_bytes(TRX, TRON_DEST)
+    assert swap.destination_chain_id == VAULT_SWAP_CHAIN_IDS["Tron"]
 
 
 class _StubRpc:

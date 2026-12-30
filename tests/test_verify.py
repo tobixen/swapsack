@@ -1089,3 +1089,19 @@ def test_memo_names_destination_takes_only_evm_hex_for_a_chainflip_payload():
 
 def test_memo_names_destination_refuses_unreadable_bytes():
     assert not memo_names_destination(DEST_ETH, b"\xff\xfe" + DEST_ETH.encode())
+
+
+def test_memo_names_a_tron_destination_only_as_a_tron_address():
+    # The payload's 20 bytes alone could be either; the asset id decides, so
+    # the same bytes written as an EVM address must not pass for a Tron payout.
+    account = bytes.fromhex("5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb")
+    tron = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8"
+    evm = "0x" + account.hex()
+    for asset_id in (17, 18):
+        payload = _payload(asset_id=asset_id, dest=account)
+        assert memo_names_destination(tron, payload)
+        assert not memo_names_destination(evm, payload)
+        assert not memo_names_destination(tron[:-1] + "9", payload)
+    payload = _payload(asset_id=1, dest=account)
+    assert memo_names_destination(evm, payload)
+    assert not memo_names_destination(tron, payload)

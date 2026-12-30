@@ -41,8 +41,10 @@ from swapsack.chainflip import (
 )
 from swapsack.thorchain import THORCHAIN_UNIT, Quote, SwapFees
 from swapsack.verify import (
+    TRON_ASSET_IDS,
     ChainflipVaultPlan,
     TxOutput,
+    decode_vault_swap_payload,
     verify_chainflip_vault_swap,
 )
 
@@ -50,6 +52,9 @@ BTC = "BTC.BTC"
 ETH = "ETH.ETH"
 USDC_ETH = "ETH.USDC-0XA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48"
 USDT_ETH = "ETH.USDT-0XDAC17F958D2EE523A2206206994597C13D831EC7"
+TRX = "TRON.TRX"
+USDT_TRON = "TRON.USDT-TR7NHQJEKQXGTCI8Q8ZY4PL8OTSZGJLJ6T"
+TRON_DEST = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8"
 
 # Recorded live from GET chainflip-swap.chainflip.io/v2/quote on 2026-08-28
 # (0.1 BTC -> ETH). The real response is a JSON *array*; each entry may also
@@ -286,13 +291,13 @@ def test_executor_is_vault_swap_so_the_cli_builds_the_tx_itself():
 
 
 def test_can_execute_is_narrower_than_serves():
-    # Chainflip lists Tron and quotes BTC -> TRX happily, but a vault swap
-    # encodes its destination into the payload and the gate re-derives it —
-    # and Tron needs a base58check decoder the gate does not have. Quoting it
-    # is useful; routing execution there dead-ends in `destination_bytes`.
+    # Chainflip quotes a Tron source happily, but this wallet builds vault
+    # swaps from Bitcoin and EVM chains only. Quoting it is useful; routing
+    # execution there would dead-end in the encoder.
     backend = _backend()
-    assert backend.serves(BTC, "TRON.TRX")
-    assert not backend.can_execute(BTC, "TRON.TRX")
+    assert backend.serves(TRX, BTC)
+    assert not backend.can_execute(TRX, BTC)
+    assert backend.can_execute(BTC, TRX)
     assert backend.can_execute(BTC, ETH)
     assert set(VAULT_SWAP_ASSET_IDS) <= set(CHAINFLIP_ASSETS)
 
@@ -466,6 +471,14 @@ def test_the_stub_payload_matches_a_live_chainflip_encoding():
     assert _build_payload(bytes.fromhex("00" * 18 + "dead")) == live
 
 
+def _asset_for(pair):
+    return next(
+        key
+        for key, value in CHAINFLIP_ASSETS.items()
+        if list(value[:2]) == [pair["chain"], pair["asset"]]
+    )
+
+
 class _StubRpc:
     """Stands in for ChainflipRpc's transport; records the calls it is given.
 
@@ -512,15 +525,8 @@ class _StubRpc:
                 "chain": "Bitcoin",
                 "nulldata_payload": "0x"
                 + _build_payload(
-                    bytes.fromhex(dest[2:]),
-                    asset_id=VAULT_SWAP_ASSET_IDS[
-                        next(
-                            k
-                            for k, v in CHAINFLIP_ASSETS.items()
-                            if list(v[:2]) == [dst["chain"], dst["asset"]]
-                            and k in VAULT_SWAP_ASSET_IDS
-                        )
-                    ],
+                    destination_bytes(_asset_for(dst), dest),
+                    asset_id=VAULT_SWAP_ASSET_IDS[_asset_for(dst)],
                     min_out=int(extra["min_output_amount"], 16),
                     retry=extra["retry_duration"],
                 ).hex(),
@@ -562,10 +568,45 @@ def test_destination_bytes_rejects_a_wrong_length_address():
 
 def test_destination_bytes_refuses_an_asset_whose_layout_we_cannot_decode():
     # The gate decodes the payload itself; an address encoding it cannot
-    # reproduce must be refused rather than trusted. Tron and Solana are the
-    # live cases (Tron needs base58check, Solana has a 32-byte address).
+    # reproduce must be refused rather than trusted. Solana is the live case.
     with pytest.raises(ChainflipError, match="cannot verify"):
-        destination_bytes("TRON.TRX", "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8")
+        destination_bytes("SOL.SOL", "So11111111111111111111111111111111111111112")
+
+
+# cf_request_swap_parameter_encoding for BTC -> TRX and BTC -> USDT-TRON,
+# recorded from mainnet-rpc.chainflip.io on 2026-12-30: floor 1000, retry 100.
+TRON_PAYLOADS = {
+    TRX: "01115cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb6400e8030000000000000000"
+    "000000000000ff01000200000000",
+    USDT_TRON: "01125cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb6400e80300000000"
+    "00000000000000000000ff01000200000000",
+}
+
+
+@pytest.mark.parametrize("asset", [TRX, USDT_TRON])
+def test_a_tron_destination_matches_the_protocols_own_encoding(asset):
+    decoded = decode_vault_swap_payload(bytes.fromhex(TRON_PAYLOADS[asset]))
+    assert decoded.destination == destination_bytes(asset, TRON_DEST)
+    assert decoded.asset_id == VAULT_SWAP_ASSET_IDS[asset]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        TRON_DEST[:-1] + "9",  # checksum
+        "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2",  # base58check, but Bitcoin's
+        "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "",
+    ],
+)
+def test_destination_bytes_refuses_what_is_not_a_tron_address(address):
+    with pytest.raises(ChainflipError, match="Tron address"):
+        destination_bytes(TRX, address)
+
+
+def test_the_gate_and_the_asset_table_agree_on_which_ids_are_tron():
+    tron = {i for a, i in VAULT_SWAP_ASSET_IDS.items() if a.startswith("TRON.")}
+    assert tron == TRON_ASSET_IDS
 
 
 def test_every_vault_swap_asset_id_names_a_known_asset():
@@ -633,6 +674,20 @@ def test_every_broker_account_is_a_valid_chainflip_address():
         assert raw[:2] == bytes([0x50, 0x08]), f"{account} is not a Chainflip id"
         checksum = hashlib.blake2b(b"SS58PRE" + raw[:-2], digest_size=64).digest()
         assert raw[-2:] == checksum[:2], f"{account} fails its SS58 checksum"
+
+
+@pytest.mark.parametrize("asset", [TRX, USDT_TRON])
+def test_prepare_vault_swap_can_pay_tron(asset):
+    swap = prepare_vault_swap(
+        _StubRpc(),
+        from_asset=BTC,
+        to_asset=asset,
+        destination=TRON_DEST,
+        quote=_quote(),
+        bps=250,
+    )
+    assert swap.destination_bytes == destination_bytes(asset, TRON_DEST)
+    assert swap.destination_asset_id == VAULT_SWAP_ASSET_IDS[asset]
 
 
 def test_zero_commission_is_never_escalated():

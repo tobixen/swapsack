@@ -35,6 +35,7 @@ import dataclasses
 import os
 from typing import TYPE_CHECKING, Any
 
+from swapsack.addresses import tron_account
 from swapsack.evm import to_checksum_address
 from swapsack.net import HTTP_ERRORS, HttpClient
 from swapsack.thorchain import THORCHAIN_UNIT, SwapFees, asset_unit
@@ -634,10 +635,9 @@ CHAINFLIP_RPC = "https://mainnet-rpc.chainflip.io"
 # differential encoding against mainnet on 2026-08-28 (the EVM ones) and
 # 2026-09-02 (BTC, from an EVM source). Only assets whose address the gate can
 # independently reproduce are listed: the EVM ones encode as 20 raw bytes and
-# Bitcoin as the address string's own ASCII. Tron encodes as 20 bytes too, but
-# reaching them needs a base58check decoder we do not have; Solana's are 32
-# bytes and have no wallet key. Both are refused rather than trusted — see
-# destination_bytes.
+# Bitcoin as the address string's own ASCII. Tron (probed 2026-12-30) encodes as
+# the 20 bytes behind the address's 0x41 prefix. Solana's are 32 bytes and have
+# no wallet key, so it is refused rather than trusted — see destination_bytes.
 VAULT_SWAP_ASSET_IDS: dict[str, int] = {
     "ETH.ETH": 1,
     "ETH.USDC-0XA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48": 3,
@@ -645,6 +645,8 @@ VAULT_SWAP_ASSET_IDS: dict[str, int] = {
     "ARB.ETH": 6,
     "ARB.USDC-0XAF88D065E77C8CC2239327C5EDB3A432268E5831": 7,
     "ETH.USDT-0XDAC17F958D2EE523A2206206994597C13D831EC7": 8,
+    "TRON.TRX": 17,
+    "TRON.USDT-TR7NHQJEKQXGTCI8Q8ZY4PL8OTSZGJLJ6T": 18,
 }
 
 # The reverse lookup, built once rather than re-built by every caller that
@@ -656,12 +658,21 @@ VAULT_SWAP_ASSETS_BY_ID: dict[int, str] = {
 
 # Chainflip's chain ids, as they appear in an EVM vault swap's ``dstChain``.
 # Same probes as above. Only the chains VAULT_SWAP_ASSET_IDS can reach.
-VAULT_SWAP_CHAIN_IDS: dict[str, int] = {"Ethereum": 1, "Bitcoin": 3, "Arbitrum": 4}
+VAULT_SWAP_CHAIN_IDS: dict[str, int] = {
+    "Ethereum": 1,
+    "Bitcoin": 3,
+    "Arbitrum": 4,
+    "Tron": 7,
+}
 
 # The chains whose vault swap is a *contract call* rather than a payment, and
 # so the chains this wallet can source one from besides Bitcoin. Chainflip runs
 # a Vault on Solana too, but that is a program instruction and another key.
 EVM_VAULT_CHAINS = frozenset({"Ethereum", "Arbitrum"})
+
+# The chains a Bitcoin source can pay: those whose addresses fit the payload's
+# fixed 20-byte destination field.
+BITCOIN_PAYLOAD_CHAINS = EVM_VAULT_CHAINS | {"Tron"}
 
 # The EIP-155 chain ids of those chains — the number the *signature* commits
 # to, which is a different namespace from Chainflip's own (Arbitrum is 4 above
@@ -764,26 +775,27 @@ def can_settle_vault_swap(from_asset: str, to_asset: str) -> bool:
 
     * The **destination** must be one whose address the gate can reproduce from
       the transaction's own bytes (:data:`VAULT_SWAP_ASSET_IDS`). Chainflip
-      lists Tron and Solana too; those price here and settle nowhere.
+      also reaches Solana, which this wallet has no key for.
     * The **source** must be a chain whose vault swap this wallet can build: a
       UTXO payment with an OP_RETURN, or an EVM call into the Vault contract.
     * From Bitcoin the destination narrows again, because the 48-byte OP_RETURN
       payload has a fixed **20-byte** destination field — so a Bitcoin source
-      can only pay an EVM chain. An EVM source has a length-prefixed ``bytes``
-      to put an address in, so it can also pay Bitcoin.
+      can only pay an EVM chain or Tron. An EVM source has a length-prefixed
+      ``bytes`` to put an address in, so it can also pay Bitcoin.
     """
     if to_asset not in VAULT_SWAP_ASSET_IDS:
         return False
     source, destination = vault_chain(from_asset), vault_chain(to_asset)
     if source == "Bitcoin":
-        return destination in EVM_VAULT_CHAINS
+        return destination in BITCOIN_PAYLOAD_CHAINS
     return source in EVM_VAULT_CHAINS
 
 
 def destination_bytes(asset: str, address: str) -> bytes:
     """The raw destination bytes a vault swap carries for ``asset``.
 
-    Twenty bytes for an EVM chain; for Bitcoin, the address string's own ASCII —
+    Twenty bytes for an EVM chain, and for Tron, whose address checksum is
+    verified on the way; for Bitcoin, the address string's own ASCII —
     that really is what the protocol encodes, and it makes a Bitcoin payout the
     easiest destination of all to verify, since there is nothing to decode.
 
@@ -804,6 +816,11 @@ def destination_bytes(asset: str, address: str) -> bytes:
             raise ChainflipError(
                 f"destination {address!r} is not an ASCII Bitcoin address: {exc}"
             ) from exc
+    if vault_chain(asset) == "Tron":
+        account = tron_account(address)
+        if account is None:
+            raise ChainflipError(f"destination {address!r} is not a Tron address")
+        return account
     if not address.lower().startswith("0x"):
         raise ChainflipError(f"expected an 0x… address for {asset}, got {address!r}")
     try:
@@ -1084,7 +1101,7 @@ def prepare_vault_swap(
             f"is not on Bitcoin (an EVM source calls the Vault contract instead "
             f"— see prepare_evm_vault_swap)"
         )
-    if vault_chain(to_asset) not in EVM_VAULT_CHAINS:
+    if vault_chain(to_asset) not in BITCOIN_PAYLOAD_CHAINS:
         raise ChainflipError(
             f"a Bitcoin vault swap's payload has a fixed 20-byte destination "
             f"field, so it cannot pay {to_asset}; swap via another backend"

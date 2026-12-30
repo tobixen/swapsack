@@ -323,6 +323,8 @@ def test_a_built_vault_swap_passes_the_gate_live():
 ONE_ETH = 10**18
 EVM_REFUND = "0x000000000000000000000000000000000000dEaD"
 BTC_DEST = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+TRON_DEST = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8"
+TRON_ASSETS = ("TRON.TRX", "TRON.USDT-TR7NHQJEKQXGTCI8Q8ZY4PL8OTSZGJLJ6T")
 
 
 def _evm_quote(from_asset, to_asset, amount):
@@ -366,6 +368,35 @@ def test_an_eth_source_encodes_a_vault_call_our_decoder_reads_back_live():
     assert params.refund_address.hex() == EVM_REFUND[2:].lower()
     assert params.min_price >= swap.min_price
     assert (params.broker_fee, params.boost_fee, params.affiliates) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("to_asset", TRON_ASSETS)
+def test_a_tron_destination_encodes_as_the_gate_expects_live(to_asset):
+    # The prepare functions compare destination, asset id and chain id with our
+    # own encoding, and raise on any difference.
+    btc_quote = _evm_quote(BTC, to_asset, 1_000_000)
+    eth_quote = _evm_quote(ETH, to_asset, ONE_ETH)
+    with ChainflipRpc() as rpc:
+        from_btc = prepare_vault_swap(
+            rpc,
+            from_asset=BTC,
+            to_asset=to_asset,
+            destination=TRON_DEST,
+            quote=btc_quote,
+            bps=250,
+        )
+        from_eth = prepare_evm_vault_swap(
+            rpc,
+            from_asset=ETH,
+            to_asset=to_asset,
+            destination=TRON_DEST,
+            refund_address=EVM_REFUND,
+            input_amount=ONE_ETH,
+            quote=eth_quote,
+            bps=250,
+        )
+    assert from_btc.destination_bytes == from_eth.destination_bytes
+    assert from_eth.destination_chain_id == VAULT_SWAP_CHAIN_IDS["Tron"]
 
 
 def test_a_token_source_encodes_an_xswaptoken_naming_the_contract_live():

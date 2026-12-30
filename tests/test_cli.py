@@ -1014,8 +1014,8 @@ def test_auto_stays_quiet_when_the_price_only_backend_was_not_cheaper(
 
 
 class _PartialVaultSwapBackend(_VaultSwapBackend):
-    """Chainflip's real shape: it *lists* Tron and quotes it happily, but the
-    vault-swap gate cannot encode a Tron destination, so it cannot settle one."""
+    """A backend that quotes TRX happily but cannot settle a swap paying it, as
+    Chainflip quotes pairs this wallet cannot build a vault swap for."""
 
     def can_execute(self, from_asset, to_asset):
         return to_asset != "TRON.TRX"
@@ -5686,7 +5686,14 @@ def test_bump_refuses_a_rate_and_a_block_target_at_once():
         )
 
 
-def _bump_adapter(monkeypatch, *, memo=True, confirmed=False, parent_confirmed=True):
+def _bump_adapter(
+    monkeypatch,
+    *,
+    memo=True,
+    confirmed=False,
+    parent_confirmed=True,
+    memo_bytes=b"=:ETH.ETH:0x1111111111111111111111111111111111111111",
+):
     """A BtcAdapter whose Esplora reads are canned: one stuck deposit, ours."""
     import swapsack.cli as cli
     from swapsack.chains.base import AddressInfo
@@ -5700,7 +5707,6 @@ def _bump_adapter(monkeypatch, *, memo=True, confirmed=False, parent_confirmed=T
     spend_path, change_path = "m/84'/0'/0'/0/0", "m/84'/0'/0'/1/0"
     spender = real.derive_address(mnemonic, spend_path)
     change = real.derive_address(mnemonic, change_path)
-    memo_bytes = b"=:ETH.ETH:0x1111111111111111111111111111111111111111"
     vout = [
         {
             "scriptpubkey_type": "v0_p2wpkh",
@@ -5849,6 +5855,19 @@ def test_bump_shows_the_destination_it_reads_out_of_the_memo(monkeypatch, capsys
     out = capsys.readouterr().out
     assert "0x1111111111111111111111111111111111111111" in out
     assert "--dest" in out  # and how to have the gate check it
+
+
+def test_bump_shows_a_tron_payout_as_a_tron_address(monkeypatch, capsys):
+    import swapsack.cli as cli
+
+    payload = chainflip_vault_payload(
+        asset_id=17, dest=bytes.fromhex("5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb")
+    )
+    _bump_adapter(monkeypatch, memo_bytes=payload)
+    args = build_parser().parse_args(["bump", "cc" * 32])
+    assert cli.cmd_bump(args) == 0
+    line = next(r for r in capsys.readouterr().out.splitlines() if "dest:" in r)
+    assert "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8" in line
 
 
 def test_bump_with_the_right_dest_goes_ahead(monkeypatch, capsys):
@@ -6508,6 +6527,24 @@ def _stub_unwitnessed(monkeypatch, body, *, vaults=CF_VAULTS):
             return None
 
     monkeypatch.setattr(cli, "_chainflip_client", lambda args: NoSwap())
+
+
+def test_status_shows_a_tron_payout_as_a_tron_address(monkeypatch, capsys, fake_feed):
+    payload = chainflip_vault_payload(
+        asset_id=17, dest=bytes.fromhex("5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb")
+    )
+    tx = _cf_vault_esplora_tx(payload, confirmed=False)
+    _stub_unwitnessed(monkeypatch, tx)
+    args = build_parser().parse_args(["status", "3b" * 32])
+    assert cli.cmd_status(args) == 0
+    assert "TRX -> TJRabPrwbZy45sbavfcjinPJC18kjpRTv8" in capsys.readouterr().out
+
+
+def test_an_evm_vault_call_names_its_tron_payout_as_a_tron_address():
+    account = bytes.fromhex("5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb")
+    assert cli._vault_swap_destination("Tron", account) == (
+        "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8"
+    )
 
 
 def test_status_reads_an_unwitnessed_vault_swap_out_of_the_deposit_itself(

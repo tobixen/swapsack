@@ -387,6 +387,26 @@ def validate_destination_address(chain: str, address: str) -> str | None:
     return _checksum_problem(chain, folded)
 
 
+# The version byte of a Tron address, in front of the 20-byte account hash.
+_TRON_VERSION = b"\x41"
+
+
+def tron_account(address: str) -> bytes | None:
+    """The 20 bytes behind a ``T…`` address, or None if it is not a valid one."""
+    try:
+        raw = base58.b58decode_check(address)
+    except ValueError:
+        return None
+    if len(raw) != 21 or raw[:1] != _TRON_VERSION:
+        return None
+    return raw[1:]
+
+
+def tron_address(account: bytes) -> str:
+    """The ``T…`` address of a 20-byte account; the inverse of :func:`tron_account`."""
+    return base58.b58encode_check(_TRON_VERSION + account).decode("ascii")
+
+
 def canonical_address(chain: str, address: str) -> str:
     """The form of a validated ``address`` to actually pay on ``chain``.
 

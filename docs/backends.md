@@ -6,8 +6,8 @@ for same-chain ETH-token swaps; see `src/swapsack/cow.py`. **Phase B1
 and **B2 (execution from BTC, as a vault swap) done** the same day; see
 `src/swapsack/chainflip.py` and `docs/chainflip-effort.md`. **B2 also covers an
 EVM source since 2026-09-02** — a call into the Vault contract rather than a
-Bitcoin transaction, see `docs/chainflip-evm.md`. A Tron source, and Tron and
-Solana destinations, still quote but do not settle. This note records what a new backend must
+Bitcoin transaction, see `docs/chainflip-evm.md`. A Tron source is still
+quoted but does not settle, and Solana is not supported at all. This note records what a new backend must
 provide, which candidates are actually usable from a keyless CLI, and a
 recommended order — so the work starts from decisions, not mid-way through a
 money path. Style/spirit as `docs/dash.md`.

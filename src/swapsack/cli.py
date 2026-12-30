@@ -1662,11 +1662,9 @@ def _can_execute(
     """Whether this backend can *settle* the swap, not merely price it.
 
     The executor answers it for most backends. A backend may also narrow it per
-    pair by defining ``can_execute``: Chainflip lists Tron and quotes it, but a
-    vault swap encodes its destination into the payload the gate re-derives, and
-    the gate has no base58check decoder — so that pair prices here and settles
-    nowhere. Catching it now routes to a backend that can; catching it in the
-    payload encoder is exit 1 for a swap THORChain would have done.
+    pair by defining ``can_execute``: Chainflip quotes a swap from Tron, but
+    this wallet cannot build one. Catching it now routes to a backend that can;
+    catching it later is exit 1 for a swap THORChain would have done.
     """
     if getattr(backend, "executor", "") not in executors:
         return False
@@ -2577,13 +2575,17 @@ def _bump_destination_line(args: argparse.Namespace, replacement) -> str:  # noq
             return f"{args.dest} (--dest; {what} — refused)"
         what = "the memo names it" if swap else "it is the recipient"
         return f"{args.dest} (--dest; {what})"
-    from swapsack.verify import is_vault_swap_payload, swap_memo_destination
+    from swapsack.verify import (
+        is_vault_swap_payload,
+        swap_memo_destination,
+        vault_swap_address,
+    )
 
     memo = replacement.memo
 
     vault_swap = is_vault_swap_payload(memo)
     if vault_swap is not None:
-        named = "0x" + vault_swap.destination.hex()
+        named = vault_swap_address(vault_swap)
     else:
         try:
             named = swap_memo_destination(memo.decode()) or "(none found)"
@@ -5490,6 +5492,7 @@ def _print_unwitnessed_chainflip_swap(
     deposit has not been witnessed — the first says nothing about it.
     """
     from swapsack.chainflip import CHAINFLIP_ASSETS, VAULT_SWAP_ASSETS_BY_ID
+    from swapsack.verify import vault_swap_address
 
     found = _decode_chainflip_output(tx)
     if found is None:
@@ -5527,7 +5530,7 @@ def _print_unwitnessed_chainflip_swap(
             "days, check scan.chainflip.io."
         )
     floor = _swap_amount(decoded.min_output_amount, chain, cf_asset)
-    print(f"  out: at least {floor} -> 0x{decoded.destination.hex()}")
+    print(f"  out: at least {floor} -> {vault_swap_address(decoded)}")
     if asked:
         where = (
             "it is still unconfirmed"
@@ -5859,14 +5862,17 @@ def _chainflip_evm_vaults(cf_chain: str) -> frozenset[str]:
 def _vault_swap_destination(dest_chain: str, raw: bytes) -> str:
     """A vault call's encoded destination, back as the address it was made from.
 
-    Bitcoin's is the address string's own ASCII; an EVM one is 20 raw bytes
+    Bitcoin's is the address string's own ASCII; an EVM or Tron one is 20 bytes
     (see :func:`swapsack.chainflip.destination_bytes`, the forward direction).
     Anything else is shown as hex rather than guessed at.
     """
+    from swapsack.addresses import tron_address
     from swapsack.evm import to_checksum_address
 
     if dest_chain == "Bitcoin" and all(0x21 <= b < 0x7F for b in raw):
         return raw.decode("ascii")
+    if dest_chain == "Tron" and len(raw) == 20:
+        return tron_address(raw)
     if dest_chain != "Bitcoin" and len(raw) == 20:
         return to_checksum_address(raw)
     return f"0x{raw.hex()}"

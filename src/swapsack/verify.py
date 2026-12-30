@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from swapsack.addresses import strip_cashaddr_prefix
+from swapsack.addresses import strip_cashaddr_prefix, tron_account, tron_address
 from swapsack.chains.coins import P2WPKH
 
 OP_RETURN_MAX_BYTES = 80
@@ -68,6 +68,12 @@ def swap_memo_destination(memo: str) -> str | None:
     return fields[2].split("/", 1)[0] or None
 
 
+# Chainflip's output-asset ids on Tron (chainflip.VAULT_SWAP_ASSET_IDS; a test
+# keeps the two in step). A Bitcoin payload's destination is 20 bytes for Tron
+# and EVM chains alike, so only the asset id tells which kind of address it is.
+TRON_ASSET_IDS = frozenset({17, 18})
+
+
 def memo_names_destination(destination: str, memo: str | bytes) -> bool:
     """Whether ``memo``, parsed back, pays exactly ``destination``.
 
@@ -78,9 +84,9 @@ def memo_names_destination(destination: str, memo: str | bytes) -> bool:
     ``bitcoincash:`` prefix on ``destination`` is ignored: no memo carries one.
 
     ``memo`` may be the raw OP_RETURN bytes. A Chainflip vault-swap payload is
-    decoded and its destination compared with ``destination`` as a 20-byte
-    EVM address: that field is fixed at 20 bytes, so only a ``0x`` EVM
-    ``destination`` can match one. Bytes that are neither UTF-8 nor
+    decoded and its fixed 20-byte destination field compared with the bytes of
+    ``destination``, which must be an address on the chain the payload names:
+    ``T…`` for Tron, ``0x…`` otherwise. Bytes that are neither UTF-8 nor
     Chainflip's format name nobody. An empty ``destination`` is refused:
     this is only ever asked when there is something to check.
     """
@@ -89,6 +95,8 @@ def memo_names_destination(destination: str, memo: str | bytes) -> bool:
     if isinstance(memo, bytes):
         vault_swap = is_vault_swap_payload(memo)
         if vault_swap is not None:
+            if vault_swap.asset_id in TRON_ASSET_IDS:
+                return vault_swap.destination == tron_account(destination)
             return vault_swap.destination == _evm_address_bytes(destination)
         try:
             memo = memo.decode()
@@ -857,6 +865,13 @@ def decode_vault_swap_payload(payload: bytes) -> DecodedVaultSwap | None:
         broker_fee=payload[_VS_BROKER_FEE],
         affiliates=payload[_VS_AFFILIATES],
     )
+
+
+def vault_swap_address(decoded: DecodedVaultSwap) -> str:
+    """The payload's destination, as an address on the chain it pays out on."""
+    if decoded.asset_id in TRON_ASSET_IDS:
+        return tron_address(decoded.destination)
+    return "0x" + decoded.destination.hex()
 
 
 def is_vault_swap_payload(data: bytes) -> DecodedVaultSwap | None:
