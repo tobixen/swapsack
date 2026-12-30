@@ -25,32 +25,32 @@ The wallet is still under rapid development as of 2026-07-10.  Missing features 
 
 <!-- REMEMBER when editing: there is another table further down that also needs to be updated -->
 
-| Currency  | Hold | Bal | To  | From | Send | Sweep | Liq |
-|-----------|:----:|:---:|:---:|:----:|:----:|:-----:|:---:|
-| BTC       |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |  ✅  |  ✅ |
-| ETH       |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |  ✅  |  ✅ |
-| USDT-ETH  |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |  ✅  |  ✅ |
-| USDC-ETH  |  ✅  |  ✅ |  ✅ |  ✅  |  ◑   |  ✅  |     |
-| TRX       |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |      |  ✅ |
-| USDT-TRON |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |  ✅  |     |
-| BNB       |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |
-| USDT-BSC  |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |
-| USDC-BSC  |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |
-| LTC       |      |     |  ✅ |      |      |      |     |
-| DOGE      |      |     |  ✅ |      |      |      |     |
-| BCH       |      |     |  ✅ |      |      |      |     |
-| ATOM      |      |     |  ✅ |      |      |      |     |
-| XRP       |      |     |  ✅ |      |      |      |     |
-| ADA       |  ✅  |  ✅ |  ◑  |  ◑   |  ◑   |  ◑   |  ◑  |
-| ETH-ARB   |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |
-| USDC-ARB  |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |
-| AVAX      |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |     |
-| USDC-AVAX |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |
-| USDT-AVAX |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |     |
-| DASH      |  ✅  |  ✅ |  ✅ |  ✅  |  ◑   |  ◑   |  ✅  |
-| ZEC       |  ✅  |  ✅ |  ✅ |  ✅  |  ◑   |  ◑   |  ✅  |
-| CACAO     |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |      |     |
-| RUNE      |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |      |     |
+| Currency  | Hold | Bal | To  | From | Send | Sweep | Liq | Track |
+|-----------|:----:|:---:|:---:|:----:|:----:|:-----:|:---:|:-----:|
+| BTC       |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |  ✅  |  ✅ |  ✅   |
+| ETH       |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |  ✅  |  ✅ |  ✅   |
+| USDT-ETH  |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |  ✅  |  ✅ |  ◑   |
+| USDC-ETH  |  ✅  |  ✅ |  ✅ |  ✅  |  ◑   |  ✅  |     |  ◑   |
+| TRX       |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |      |  ✅ |       |
+| USDT-TRON |  ✅  |  ✅ |  ✅ |  ✅  |  ✅  |  ✅  |     |       |
+| BNB       |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |  ✅   |
+| USDT-BSC  |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |  ◑   |
+| USDC-BSC  |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |  ◑   |
+| LTC       |      |     |  ✅ |      |      |      |     |       |
+| DOGE      |      |     |  ✅ |      |      |      |     |       |
+| BCH       |      |     |  ✅ |      |      |      |     |       |
+| ATOM      |      |     |  ✅ |      |      |      |     |       |
+| XRP       |      |     |  ✅ |      |      |      |     |       |
+| ADA       |  ✅  |  ✅ |  ◑  |  ◑   |  ◑   |  ◑   |  ◑  |       |
+| ETH-ARB   |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |  ✅   |
+| USDC-ARB  |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |  ◑   |
+| AVAX      |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |     |  ✅   |
+| USDC-AVAX |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |  ◑  |  ◑   |
+| USDT-AVAX |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |     |  ◑   |
+| DASH      |  ✅  |  ✅ |  ✅ |  ✅  |  ◑   |  ◑   |  ✅  |       |
+| ZEC       |  ✅  |  ✅ |  ✅ |  ✅  |  ◑   |  ◑   |  ✅  |       |
+| CACAO     |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |      |     |       |
+| RUNE      |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |      |     |       |
 
 ### Features explained
 
@@ -61,6 +61,8 @@ The wallet is still under rapid development as of 2026-07-10.  Missing features 
 * **Send** — `send` to an external address (a plain transfer, no swap). ✅ = implemented and tested; ◑ = USDC-ETH rides the *same* ERC-20 send path as USDT-ETH (only the contract/decimals differ) but isn't separately covered by a test; the native CACAO/RUNE Cosmos `MsgSend` is implemented + unit-tested (protobuf byte-exact vs cosmpy, signature verified) but its broadcast is **unproven on mainnet** — there is no Maya/THORChain testnet wired up; and the DASH legacy send shares the BTC build/gate/sign path and is unit-tested (signatures verified); its broadcast has carried a mainnet LP deposit, but a plain send has not gone out (no Dash testnet — an opt-in mainnet self-sweep test exists, see docs/testnet.md); ZEC rides a bespoke v5/ZIP-244 signer (bitcoinlib can't sign Zcash) whose txid and sighash are verified against a real mainnet transaction; the signer and its broadcast are proven by a Maya LP withdraw (2026-12-01), but no plain ZEC send has gone out; ARB and AVAX ride Ethereum's own native/ERC-20 send paths with only the chain id and contracts changed (unit-tested against their own gates; ARB's signer is proven by LP deposits, but no plain ARB send has gone out, and nothing AVAX has)
 * **Sweep** — `--amount max` sends the maximum amount. ✅ = works: UTXO and token sweeps end at 0 (a token's gas is paid in the native coin); **native account coins (ETH/AVAX/TRX) intentionally retain a small gas reserve** — the fee is only known at send time, and you *want* some left to move tokens or swap later, so the wallet warns rather than draining you to 0. ◑ = DASH/ZEC sweeps end at 0 like BTC, and the ARB/AVAX ones behave exactly like ETH's, but none of them has been swept on mainnet yet (see the send caveats above). Blank = not yet (native TRX).
 * **Liq**  — `add-liquidity` and `withdraw-liquidity` provide/withdraw liquidity, single-sided by default and *two-sided* with `--symmetric` (EVM assets only, pairing with your own RUNE/CACAO), now including ERC-20 tokens (e.g. USDT-ETH on Maya, via the router). DASH LP is Maya-only (`--backend maya`, pairs with CACAO) and ZEC LP runs on THORChain (the default, pairs with RUNE) or Maya; both are ✅: adds and withdraws have been tested on mainnet (the ZEC withdraw on Maya on 2026-12-01, the first v5 ZEC transaction, and on THORChain on 2026-12-13, with `--address`; the DASH withdraw by 2026-12-17). ◑ = ADA LP is Maya-only too; its add is proven (2026-10-23), its withdraw not yet; ARB LP is likewise Maya-only, and a symmetric ETH-ARB add plus a single-sided and a symmetric USDC-ARB add are proven, their withdraws not yet. AVAX pools exist only on THORChain, which pauses LP deposits per pool: as of 2026-10-25 native AVAX and USDT-AVAX are paused, hence blank (`add-liquidity` refuses up front and names the mimir key), while USDC-AVAX is open and so ◑ — implemented, but no AVAX add has been broadcast yet. Experimental; see below.
+
+* **Track** — `status <txid>` shows what a transaction did on-chain, a plain send included. ◑ = a token call is named, but its recipient and amount are not decoded. Swaps are tracked from any source, by the swap protocol; this column is about the chain itself
 
 Other features:
 
@@ -288,35 +290,35 @@ capability grid above for the per-feature detail.
 
 <!-- REMEMBER when editing: there is another table further up that also needs to be kept in sync -->
 
-| Currency | What it is | Family | Support | Notes |
-|---|---|---|:--:|---|
-| BTC | Bitcoin | UTXO | full | |
-| ETH | Ethereum | EVM | full | |
-| TRX | TRON | TRON | partial | `send` done; sweep pending |
-| BSC / BNB | BNB Smart Chain | EVM | partial | **THORChain-only** (Maya has no BSC pools). Hold, balance, destination (auto-derived — it *is* your ETH address), send/sweep and swap-**from**, for native `BNB` and the BEP-20 `USDT-BSC`/`USDC-BSC`. Single-sided THORChain liquidity goes through the shared EVM path, with the same mimir pause guard: on 2026-10-22 deposits were open for `BSC.USDT`/`BSC.USDC` and paused for `BSC.BNB`, unchanged on 2026-11-11. Proven on mainnet 2026-10-22: a swap *to* BNB, and a `USDT-BSC` liquidity add (approve + router deposit). Partial because send/sweep, swap-**from** and LP withdraw are still **mainnet-unproven**. Depth on 2026-11-11: `BSC.BNB` ~2.2k BNB, `BSC.USDT` ~74k, `BSC.USDC` ~32k |
-| USDT-ETH | Tether | ERC-20 token | full | `send` + single-sided liquidity (Maya, via router) done |
-| USDT-TRON | Tether | TRC-20 token | partial | `send` done |
-| USDT-BSC | Tether | BEP-20 token | partial | Hold, balance, destination, `send`/sweep and swap-**from**, via `chains/bsc.py` and the shared ERC-20 path. **18-decimal**, unlike its 6-decimal ETH/AVAX namesakes. THORChain-only. Liquidity add proven on mainnet (2026-10-22); send/sweep and swap-**from** still **mainnet-unproven** |
-| USDT-AVAX |  ✅  |  ✅ |  ✅ |  ◑   |  ◑   |  ◑   |     |
-| USDT-SOL | Tether | SPL token | none | Not currently available on THORChain/Maya |
-| AVAX | Avalanche C-Chain | EVM | partial | **THORChain-only** (Maya has no AVAX pools; Chainflip has no Avalanche). Every feature is wired: hold, balance, destination (auto-derived — it *is* your ETH address), send/sweep and swap-**from**, for native AVAX and for the pooled `USDC-AVAX`/`USDT-AVAX`. C-Chain (`0x…`, EIP-55 checked) only — an X-/P-Chain `X-avax1…` address is refused, since a payout could never credit it. Partial because the spend paths ship **mainnet-unproven**, and because LP is unproven: THORChain pauses LP deposits per pool (2026-10-25: native AVAX and USDT-AVAX paused, USDC-AVAX open) and there is no second network to pair with |
-| BASE | Base (ETH L2) | EVM | none | No adapter yet; the halt that used to block it **lifted** (`BASE.USDC` and `BASE.ETH` both `Available` with `trading_halted: false`, re-checked 2026-11-11). Needs a `chains/avax.py`-shaped subclass plus a `_RULES`/`_EVM_CHAINS` entry. Depth on 2026-11-11 (up from ~2.6 ETH / ~31k on 2026-09-02): `BASE.ETH` ~11 ETH, still thin; `BASE.USDC` ~85k, now on par with `BSC.USDT` |
-| ARB | Arbitrum (ETH L2) | EVM | partial | **Maya-only**. Every feature is wired: hold, balance, destination (auto-derived — it *is* your ETH address), send/sweep, swap-**from** and liquidity, single- and two-sided. `ETH-ARB` is native ETH on Arbitrum; the ARB *token* pool is `Staged`, not tradeable. `USDC-ARB` is Circle's **native** USDC (`0xaf88d065…`), not the bridged `USDC.e`. Proven on mainnet (checked 2026-11-23): a symmetric ETH-ARB add and a single-sided and a symmetric USDC-ARB add, so Arbitrum signing, the router deposit and the token approve work. Partial because send/sweep, swap-**from** and the LP withdraw are still **mainnet-unproven**. Mind the depth: Maya's `ARB.USDC` pool held ~15.9k USDC on 2026-11-23, so anything above ~€100 slips hard — the `Market:` line shows it |
-| USDC | USD Coin (ETH/BSC/AVAX/BASE/ARB) | ERC-20 token | partial | ETH, ARB, AVAX and BSC are done — hold, balance, destination, `send`/sweep and swap-**from** — all through the shared ERC-20 path, differing only in contract, decimals and chain id. BASE has no adapter yet |
-| LTC | Litecoin | UTXO | partial | destination only (via `--dest`) |
-| DOGE | Dogecoin | UTXO | partial | destination only (via `--dest`) |
-| BCH | Bitcoin Cash | UTXO | partial | destination only (via `--dest`) |
-| ADA | Cardano | Cardano | partial | **Maya-only** (`--backend maya`/`auto`). Every feature is wired: hold, balance, destination, send/sweep, swap-**from** and single-sided LP (pairs with CACAO). Keys are CIP-1852 base addresses (`addr1q…`), the ones Yoroi/Eternl show for the same words (not a Ledger's); data from the keyless Koios API (`--ada-api`). Spends ride a bespoke signer — anchored to a real mainnet Maya deposit and cross-checked with pycardano in the tests. Receiving and a single-sided LP add were proven on mainnet on 2026-10-23; send/sweep, swap-**from** and the LP withdraw still ship **mainnet-unproven**, hence partial. Only token-free UTXOs are spent, so tokens are never touched; `--max-fee` defaults to 0.5 ADA. Liquidity uses only the ADA on your first address (the one `address` shows), so the add and the withdraw always come from the same place. As a destination, any Shelley `addr1…` via `--dest` (Byron `Ae2…`/`DdzFF…` refused — no verifiable checksum); a base address is 103 chars, too long for the 80-byte OP_RETURN memo a BTC/DASH/ZEC source must use, so reach it from ETH — the CLI refuses up front, and a shorter enterprise address (58 chars) does work from BTC. The pool is shallow (~38,600 ADA); see [docs/cardano.md](docs/cardano.md) |
-| DASH | Dash | UTXO | partial | **Maya-only** (`--backend maya`/`auto`). Every feature is wired: hold, balance, destination, send/sweep, swap-**from** and single-sided LP (Maya, pairs with CACAO). A single-sided LP add is proven on mainnet (checked 2026-11-23), and so are the LP withdraw and swap-**from** (by 2026-12-17); send/sweep still ships **mainnet-unproven** (no Dash testnet; opt-in mainnet test in docs/testnet.md), hence partial. See [docs/dash.md](docs/dash.md) |
-| ZEC | Zcash | UTXO | partial | **THORChain and Maya** (THORChain's pool opened in 3.21 and is shallow, ~22 ZEC; its ZIP-320 `tex1…` vault is paid as plain P2PKH; a single-sided add through it is proven on mainnet); transparent (`t1…`) addresses only. Every feature is wired: hold, balance, destination, send/sweep, swap-**from** and single-sided LP (THORChain pairs with RUNE, Maya with CACAO) — the spend paths ride a bespoke v5/ZIP-244 signer with ZIP-317 fees (bitcoinlib can't sign Zcash), anchored to a real mainnet tx in the tests. A single-sided LP add was proven on mainnet on 2026-10-25, on both THORChain and Maya, with the earlier v4 signer, which NU7 has since retired; the v5 signer was proven on 2026-12-01 by a Maya LP withdraw, and the THORChain LP withdraw and a swap-**from** (through Maya) on 2026-12-13; send/sweep still ship **mainnet-unproven** (no testnet; opt-in test in docs/testnet.md), hence partial. See [docs/zcash.md](docs/zcash.md) |
-| RUNE | THORChain native | THORChain | partial | Hold + balance + destination + `send` (`MsgSend`) + swap-**from** (`MsgDeposit`) done — reuses the shared Cosmos-SDK adapter (RUNE is 1e8). RUNEPool (`rune-pool-add`/`-withdraw`) and a RUNE-only add (`add-liquidity --protocol-only`) are wired. The `MsgDeposit` is proven on mainnet by RUNE-only (`--protocol-only`) adds to three THORChain pools (checked 2026-11-23) and by a partial withdraw of one of them, paid out in RUNE (2026-11-26); `send`, swap-**from**, RUNEPool and symmetric RUNE adds are still unproven (no testnet); see [docs/cacao.md](docs/cacao.md) |
-| CACAO | Maya native | Maya | partial | **Maya-only**; 1e10 decimals (not 1e8). Hold + balance + destination + `send` (`MsgSend`) + swap-**from** (`MsgDeposit`, no vault) done; CACAO is the **protocol leg of `add-liquidity --symmetric`**, which is wired and **mainnet-proven** ([docs/live-session-2026-08-16.md](docs/live-session-2026-08-16.md)); a CACAO-only add (`--protocol-only`) and the CACAO Pool (`cacao-pool-add`/`-withdraw`) are wired; `cacao-pool-add` was proven on mainnet 2026-10-22 and a partial `cacao-pool-withdraw` on 2026-11-20; the CACAO-only add is still **mainnet-unproven**. The `MsgSend` path behind a plain `send` has still never broadcast; see [docs/cacao.md](docs/cacao.md) |
-| ATOM | Cosmos Hub | Cosmos | partial | destination only. Without `--dest` the payout goes to your own `cosmos1…` address (`m/44'/118'/0'/0/0`, the path Keplr and other Cosmos wallets use) — but swapsack **cannot spend ATOM**, so the swap warns: to move the coins, import the seed into a Cosmos wallet — with your BIP-39 passphrase too, if you set one, which rules out wallets that cannot take one. `swapsack address` prints the `cosmos1…` address, so check it against the wallet first |
-| XRP | XRP Ledger | XRP | partial | destination only (via `--dest`). Classic `r…` addresses only — THORChain rejects X-addresses and `address:tag`, so a payout **cannot carry a destination tag**; never send to an exchange deposit address that needs one |
-| SOL | Solana | Solana | none | Blocked: `SOL.SOL` exists on THORChain but is **halted** (a live quote returns "trading is halted"), so there is nothing to swap against. Chainflip would be the other route — see [docs/chainflip.md](docs/chainflip.md) |
-| XMR | Monero | Monero | none | Coming soon to THORChain pool; doesn't fit the current model — see [docs/monero.md](docs/monero.md) |
-| TCY | THORChain reward token | THORChain token | none | niche; low priority |
-| MAYA | Maya governance token | Maya token | none | Maya-only; niche; low priority |
+| Currency | What it is | Family | Support | Track | Notes |
+|---|---|---|:--:|:--:|---|
+| BTC | Bitcoin | UTXO | full | ✅ | |
+| ETH | Ethereum | EVM | full | ✅ | |
+| TRX | TRON | TRON | partial | | `send` done; sweep pending |
+| BSC / BNB | BNB Smart Chain | EVM | partial | ✅ | **THORChain-only** (Maya has no BSC pools). Hold, balance, destination (auto-derived — it *is* your ETH address), send/sweep and swap-**from**, for native `BNB` and the BEP-20 `USDT-BSC`/`USDC-BSC`. Single-sided THORChain liquidity goes through the shared EVM path, with the same mimir pause guard: on 2026-10-22 deposits were open for `BSC.USDT`/`BSC.USDC` and paused for `BSC.BNB`, unchanged on 2026-11-11. Proven on mainnet 2026-10-22: a swap *to* BNB, and a `USDT-BSC` liquidity add (approve + router deposit). Partial because send/sweep, swap-**from** and LP withdraw are still **mainnet-unproven**. Depth on 2026-11-11: `BSC.BNB` ~2.2k BNB, `BSC.USDT` ~74k, `BSC.USDC` ~32k |
+| USDT-ETH | Tether | ERC-20 token | full | ◑ | `send` + single-sided liquidity (Maya, via router) done |
+| USDT-TRON | Tether | TRC-20 token | partial | | `send` done |
+| USDT-BSC | Tether | BEP-20 token | partial | ◑ | Hold, balance, destination, `send`/sweep and swap-**from**, via `chains/bsc.py` and the shared ERC-20 path. **18-decimal**, unlike its 6-decimal ETH/AVAX namesakes. THORChain-only. Liquidity add proven on mainnet (2026-10-22); send/sweep and swap-**from** still **mainnet-unproven** |
+| USDT-AVAX | Tether | ERC-20 token | partial | ◑ | Hold, balance, destination, `send`/sweep and swap-**from**, through the shared ERC-20 path; nothing has been broadcast on Avalanche yet. **THORChain-only**, and its LP deposits are paused |
+| USDT-SOL | Tether | SPL token | none | | Not currently available on THORChain/Maya |
+| AVAX | Avalanche C-Chain | EVM | partial | ✅ | **THORChain-only** (Maya has no AVAX pools; Chainflip has no Avalanche). Every feature is wired: hold, balance, destination (auto-derived — it *is* your ETH address), send/sweep and swap-**from**, for native AVAX and for the pooled `USDC-AVAX`/`USDT-AVAX`. C-Chain (`0x…`, EIP-55 checked) only — an X-/P-Chain `X-avax1…` address is refused, since a payout could never credit it. Partial because the spend paths ship **mainnet-unproven**, and because LP is unproven: THORChain pauses LP deposits per pool (2026-10-25: native AVAX and USDT-AVAX paused, USDC-AVAX open) and there is no second network to pair with |
+| BASE | Base (ETH L2) | EVM | none | | No adapter yet; the halt that used to block it **lifted** (`BASE.USDC` and `BASE.ETH` both `Available` with `trading_halted: false`, re-checked 2026-11-11). Needs a `chains/avax.py`-shaped subclass plus a `_RULES`/`_EVM_CHAINS` entry. Depth on 2026-11-11 (up from ~2.6 ETH / ~31k on 2026-09-02): `BASE.ETH` ~11 ETH, still thin; `BASE.USDC` ~85k, now on par with `BSC.USDT` |
+| ARB | Arbitrum (ETH L2) | EVM | partial | ✅ | **Maya-only**. Every feature is wired: hold, balance, destination (auto-derived — it *is* your ETH address), send/sweep, swap-**from** and liquidity, single- and two-sided. `ETH-ARB` is native ETH on Arbitrum; the ARB *token* pool is `Staged`, not tradeable. `USDC-ARB` is Circle's **native** USDC (`0xaf88d065…`), not the bridged `USDC.e`. Proven on mainnet (checked 2026-11-23): a symmetric ETH-ARB add and a single-sided and a symmetric USDC-ARB add, so Arbitrum signing, the router deposit and the token approve work. Partial because send/sweep, swap-**from** and the LP withdraw are still **mainnet-unproven**. Mind the depth: Maya's `ARB.USDC` pool held ~15.9k USDC on 2026-11-23, so anything above ~€100 slips hard — the `Market:` line shows it |
+| USDC | USD Coin (ETH/BSC/AVAX/BASE/ARB) | ERC-20 token | partial | ◑ | ETH, ARB, AVAX and BSC are done — hold, balance, destination, `send`/sweep and swap-**from** — all through the shared ERC-20 path, differing only in contract, decimals and chain id. BASE has no adapter yet |
+| LTC | Litecoin | UTXO | partial | | destination only (via `--dest`) |
+| DOGE | Dogecoin | UTXO | partial | | destination only (via `--dest`) |
+| BCH | Bitcoin Cash | UTXO | partial | | destination only (via `--dest`) |
+| ADA | Cardano | Cardano | partial | | **Maya-only** (`--backend maya`/`auto`). Every feature is wired: hold, balance, destination, send/sweep, swap-**from** and single-sided LP (pairs with CACAO). Keys are CIP-1852 base addresses (`addr1q…`), the ones Yoroi/Eternl show for the same words (not a Ledger's); data from the keyless Koios API (`--ada-api`). Spends ride a bespoke signer — anchored to a real mainnet Maya deposit and cross-checked with pycardano in the tests. Receiving and a single-sided LP add were proven on mainnet on 2026-10-23; send/sweep, swap-**from** and the LP withdraw still ship **mainnet-unproven**, hence partial. Only token-free UTXOs are spent, so tokens are never touched; `--max-fee` defaults to 0.5 ADA. Liquidity uses only the ADA on your first address (the one `address` shows), so the add and the withdraw always come from the same place. As a destination, any Shelley `addr1…` via `--dest` (Byron `Ae2…`/`DdzFF…` refused — no verifiable checksum); a base address is 103 chars, too long for the 80-byte OP_RETURN memo a BTC/DASH/ZEC source must use, so reach it from ETH — the CLI refuses up front, and a shorter enterprise address (58 chars) does work from BTC. The pool is shallow (~38,600 ADA); see [docs/cardano.md](docs/cardano.md) |
+| DASH | Dash | UTXO | partial | | **Maya-only** (`--backend maya`/`auto`). Every feature is wired: hold, balance, destination, send/sweep, swap-**from** and single-sided LP (Maya, pairs with CACAO). A single-sided LP add is proven on mainnet (checked 2026-11-23), and so are the LP withdraw and swap-**from** (by 2026-12-17); send/sweep still ships **mainnet-unproven** (no Dash testnet; opt-in mainnet test in docs/testnet.md), hence partial. See [docs/dash.md](docs/dash.md) |
+| ZEC | Zcash | UTXO | partial | | **THORChain and Maya** (THORChain's pool opened in 3.21 and is shallow, ~22 ZEC; its ZIP-320 `tex1…` vault is paid as plain P2PKH; a single-sided add through it is proven on mainnet); transparent (`t1…`) addresses only. Every feature is wired: hold, balance, destination, send/sweep, swap-**from** and single-sided LP (THORChain pairs with RUNE, Maya with CACAO) — the spend paths ride a bespoke v5/ZIP-244 signer with ZIP-317 fees (bitcoinlib can't sign Zcash), anchored to a real mainnet tx in the tests. A single-sided LP add was proven on mainnet on 2026-10-25, on both THORChain and Maya, with the earlier v4 signer, which NU7 has since retired; the v5 signer was proven on 2026-12-01 by a Maya LP withdraw, and the THORChain LP withdraw and a swap-**from** (through Maya) on 2026-12-13; send/sweep still ship **mainnet-unproven** (no testnet; opt-in test in docs/testnet.md), hence partial. See [docs/zcash.md](docs/zcash.md) |
+| RUNE | THORChain native | THORChain | partial | | Hold + balance + destination + `send` (`MsgSend`) + swap-**from** (`MsgDeposit`) done — reuses the shared Cosmos-SDK adapter (RUNE is 1e8). RUNEPool (`rune-pool-add`/`-withdraw`) and a RUNE-only add (`add-liquidity --protocol-only`) are wired. The `MsgDeposit` is proven on mainnet by RUNE-only (`--protocol-only`) adds to three THORChain pools (checked 2026-11-23) and by a partial withdraw of one of them, paid out in RUNE (2026-11-26); `send`, swap-**from**, RUNEPool and symmetric RUNE adds are still unproven (no testnet); see [docs/cacao.md](docs/cacao.md) |
+| CACAO | Maya native | Maya | partial | | **Maya-only**; 1e10 decimals (not 1e8). Hold + balance + destination + `send` (`MsgSend`) + swap-**from** (`MsgDeposit`, no vault) done; CACAO is the **protocol leg of `add-liquidity --symmetric`**, which is wired and **mainnet-proven** ([docs/live-session-2026-08-16.md](docs/live-session-2026-08-16.md)); a CACAO-only add (`--protocol-only`) and the CACAO Pool (`cacao-pool-add`/`-withdraw`) are wired; `cacao-pool-add` was proven on mainnet 2026-10-22 and a partial `cacao-pool-withdraw` on 2026-11-20; the CACAO-only add is still **mainnet-unproven**. The `MsgSend` path behind a plain `send` has still never broadcast; see [docs/cacao.md](docs/cacao.md) |
+| ATOM | Cosmos Hub | Cosmos | partial | | destination only. Without `--dest` the payout goes to your own `cosmos1…` address (`m/44'/118'/0'/0/0`, the path Keplr and other Cosmos wallets use) — but swapsack **cannot spend ATOM**, so the swap warns: to move the coins, import the seed into a Cosmos wallet — with your BIP-39 passphrase too, if you set one, which rules out wallets that cannot take one. `swapsack address` prints the `cosmos1…` address, so check it against the wallet first |
+| XRP | XRP Ledger | XRP | partial | | destination only (via `--dest`). Classic `r…` addresses only — THORChain rejects X-addresses and `address:tag`, so a payout **cannot carry a destination tag**; never send to an exchange deposit address that needs one |
+| SOL | Solana | Solana | none | | Blocked: `SOL.SOL` exists on THORChain but is **halted** (a live quote returns "trading is halted"), so there is nothing to swap against. Chainflip would be the other route — see [docs/chainflip.md](docs/chainflip.md) |
+| XMR | Monero | Monero | none | | Coming soon to THORChain pool; doesn't fit the current model — see [docs/monero.md](docs/monero.md) |
+| TCY | THORChain reward token | THORChain token | none | | niche; low priority |
+| MAYA | Maya governance token | Maya token | none | | Maya-only; niche; low priority |
 
 ## Usage
 
