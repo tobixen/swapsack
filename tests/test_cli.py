@@ -4272,6 +4272,39 @@ def test_address_command_lists_arb(monkeypatch, capsys):
     assert "ARB:" in out
 
 
+def test_the_adapter_table_covers_every_chain_the_wallet_can_spend():
+    # `balance`, `address` and the derived destinations all read this table, so
+    # a chain wired into a spend path but missing here would be invisible there.
+    import swapsack.cli as cli
+
+    families = (cli._UTXO_ADAPTERS, cli._EVM_ADAPTERS, cli._COSMOS_ADAPTERS)
+    spendable = {"TRON"}.union(*families)
+    assert set(cli._ADAPTERS) == spendable
+    assert set(cli.DERIVABLE_CHAINS) == spendable | set(cli.RECEIVE_ONLY_CHAINS)
+    args = build_parser().parse_args(["balance"])
+    assert [a.chain for a in cli._wallet_adapters(args)] == list(cli._ADAPTERS)
+
+
+def test_address_command_lists_every_derivable_chain_once(monkeypatch, capsys):
+    import swapsack.cli as cli
+
+    monkeypatch.setattr(cli, "_load_mnemonic", lambda args: (MNEMONIC, ""))
+    assert cli.cmd_address(build_parser().parse_args(["address"])) == 0
+    rows = capsys.readouterr().out.splitlines()
+    assert [row.split(":")[0] for row in rows] == [*cli._ADAPTERS, "ATOM"]
+    notes = {row.split(":")[0]: row.partition(" (")[2] for row in rows if "(" in row}
+    assert notes == {
+        "ARB": "same EVM address as ETH)",
+        "AVAX": "same EVM address as ETH; C-Chain)",
+        "BSC": "same EVM address as ETH)",
+        "ATOM": "receive-only: swapsack cannot spend it)",
+    }
+    assert rows[:2] == [
+        "BTC:  bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+        "ETH:  0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+    ]
+
+
 # The standard BIP39 test mnemonic's first CIP-1852 base address — what
 # Yoroi/Eternl show for it (pinned in detail in test_cardano.py).
 GOLDEN_ADA_ADDRESS = (

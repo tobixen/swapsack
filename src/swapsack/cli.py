@@ -220,7 +220,11 @@ def _btc_adapter(args: argparse.Namespace, passphrase: str = ""):  # noqa: ANN20
 
     # A named endpoint is used alone — see DEFAULT_ESPLORA_NODES on why the
     # default is a list and an override is not.
-    url = args.esplora or os.environ.get("SWAPSACK_ESPLORA") or DEFAULT_ESPLORA_NODES
+    url = (
+        getattr(args, "esplora", None)
+        or os.environ.get("SWAPSACK_ESPLORA")
+        or DEFAULT_ESPLORA_NODES
+    )
     return BtcAdapter(url, bip39_passphrase=passphrase)
 
 
@@ -375,21 +379,30 @@ def _thor_adapter(args: argparse.Namespace, passphrase: str = ""):  # noqa: ANN2
     return ThorAdapter(url, bip39_passphrase=passphrase)
 
 
+# The THORChain-family protocol coins (CACAO, RUNE): one shared swap and send
+# path, differing only in their adapter.
+_COSMOS_ADAPTERS = {
+    "MAYA": _maya_adapter,
+    "THOR": _thor_adapter,
+}
+
+# Every chain the wallet has an adapter for, in the order `address` and
+# `balance` print them. The family registries above say how a chain is spent;
+# this one says that it exists, and a test keeps the two in step.
+_ADAPTERS = {
+    "BTC": _btc_adapter,
+    **_EVM_ADAPTERS,
+    "TRON": _tron_adapter,
+    "DASH": _dash_adapter,
+    "ZEC": _zec_adapter,
+    "ADA": _ada_adapter,
+    **_COSMOS_ADAPTERS,
+}
+
+
 def _wallet_adapters(args: argparse.Namespace, passphrase: str = "") -> list:  # noqa: ANN201
-    """Adapters whose balances `balance` reports — add a chain here and it scales."""
-    return [
-        _btc_adapter(args, passphrase),
-        _eth_adapter(args, passphrase),
-        _arb_adapter(args, passphrase),
-        _avax_adapter(args, passphrase),
-        _tron_adapter(args, passphrase),
-        _bsc_adapter(args, passphrase),
-        _dash_adapter(args, passphrase),
-        _zec_adapter(args, passphrase),
-        _ada_adapter(args, passphrase),
-        _maya_adapter(args, passphrase),
-        _thor_adapter(args, passphrase),
-    ]
+    """Adapters whose balances `balance` reports: all of :data:`_ADAPTERS`."""
+    return [factory(args, passphrase) for factory in _ADAPTERS.values()]
 
 
 def _load_keystore(path: Path | str, passphrase: str) -> Keystore:
@@ -520,55 +533,16 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_address(args: argparse.Namespace) -> int:
-    from swapsack.chains.arb import ArbAdapter
-    from swapsack.chains.avax import AvaxAdapter
-    from swapsack.chains.bsc import BscAdapter
-    from swapsack.chains.btc import BtcAdapter
-    from swapsack.chains.cardano import AdaAdapter
-    from swapsack.chains.dash import DashAdapter
-    from swapsack.chains.eth import EthAdapter
-    from swapsack.chains.maya import MayaAdapter
-    from swapsack.chains.thor import ThorAdapter
-    from swapsack.chains.tron import TronAdapter
-    from swapsack.chains.zcash import ZecAdapter
-
     mnemonic, passphrase = _load_mnemonic(args)
-    print(
-        "BTC: ",
-        BtcAdapter(bip39_passphrase=passphrase).derive_address(
-            mnemonic, BTC_RECEIVE_PATH
-        ),
-    )
-    print("ETH: ", EthAdapter(bip39_passphrase=passphrase).derive_address(mnemonic))
-    # Every EVM chain shares one derived address; printed per chain anyway so
-    # `address` answers "where do I receive ARB/BSC funds" without the reader
-    # having to know that.
-    print(
-        "ARB: ",
-        ArbAdapter(bip39_passphrase=passphrase).derive_address(mnemonic),
-        "(same EVM address as ETH)",
-    )
-    print(
-        "AVAX:",
-        AvaxAdapter(bip39_passphrase=passphrase).derive_address(mnemonic),
-        "(same EVM address as ETH; C-Chain)",
-    )
-    print(
-        "BSC: ",
-        BscAdapter(bip39_passphrase=passphrase).derive_address(mnemonic),
-        "(same EVM address as ETH)",
-    )
-    print("TRON:", TronAdapter(bip39_passphrase=passphrase).derive_address(mnemonic))
-    print("DASH:", DashAdapter(bip39_passphrase=passphrase).derive_address(mnemonic))
-    print("ZEC: ", ZecAdapter(bip39_passphrase=passphrase).derive_address(mnemonic))
-    print("ADA: ", AdaAdapter(bip39_passphrase=passphrase).derive_address(mnemonic))
-    print("MAYA:", MayaAdapter(bip39_passphrase=passphrase).derive_address(mnemonic))
-    print("THOR:", ThorAdapter(bip39_passphrase=passphrase).derive_address(mnemonic))
-    print(
-        "ATOM:",
-        _derive_gaia(mnemonic, passphrase),
-        "(receive-only: swapsack cannot spend it)",
-    )
+    for chain, derive in _DESTINATION_DERIVERS.items():
+        # Every EVM chain shares one derived address; printed per chain anyway
+        # so `address` answers "where do I receive ARB/BSC funds" without the
+        # reader having to know that.
+        note = _ADDRESS_NOTES.get(chain, "")
+        if not note and chain != "ETH" and chain in _EVM_ADAPTERS:
+            note = "(same EVM address as ETH)"
+        label = f"{_ADDRESS_LABELS.get(chain, chain)}:"
+        print(f"{label:5} {derive(mnemonic, passphrase)} {note}".rstrip())
     return 0
 
 
@@ -1465,72 +1439,14 @@ def _derivable_chain(to_: str) -> str:
     return ASSET[to_].split(".", 1)[0]
 
 
-def _derive_btc(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.btc import BtcAdapter
+def _adapter_deriver(factory) -> Callable[[str, str], str]:  # noqa: ANN001
+    """A ``(mnemonic, passphrase) -> receive address`` for an adapter factory."""
 
-    return BtcAdapter(bip39_passphrase=passphrase).derive_address(
-        mnemonic, BTC_RECEIVE_PATH
-    )
+    def derive(mnemonic: str, passphrase: str) -> str:
+        adapter = factory(argparse.Namespace(), passphrase)
+        return adapter.derive_address(mnemonic)
 
-
-def _derive_eth(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.eth import EthAdapter
-
-    return EthAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
-
-
-def _derive_tron(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.tron import TronAdapter
-
-    return TronAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
-
-
-def _derive_dash(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.dash import DashAdapter
-
-    return DashAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
-
-
-def _derive_zec(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.zcash import ZecAdapter
-
-    return ZecAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
-
-
-def _derive_ada(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.cardano import AdaAdapter
-
-    return AdaAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
-
-
-def _derive_arb(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.arb import ArbAdapter
-
-    return ArbAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
-
-
-def _derive_avax(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.avax import AvaxAdapter
-
-    return AvaxAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
-
-
-def _derive_bsc(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.bsc import BscAdapter
-
-    return BscAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
-
-
-def _derive_maya(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.maya import MayaAdapter
-
-    return MayaAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
-
-
-def _derive_thor(mnemonic: str, passphrase: str) -> str:
-    from swapsack.chains.thor import ThorAdapter
-
-    return ThorAdapter(bip39_passphrase=passphrase).derive_address(mnemonic)
+    return derive
 
 
 def _derive_gaia(mnemonic: str, passphrase: str) -> str:
@@ -1543,25 +1459,20 @@ def _derive_gaia(mnemonic: str, passphrase: str) -> str:
 # seed": chain -> deriver. DERIVABLE_CHAINS (used by cmd_quote to decide whether
 # to decrypt the keystore) is the key set, so the tuple and the derivation
 # capability cannot drift apart.
+#
+# Every chain with an adapter is here, because auto-deriving a destination is
+# only honest once we can spend there too; before that it just parks funds. The
+# EVM chains all derive the ETH address (same m/44'/60' path).
 _DESTINATION_DERIVERS: dict[str, Callable[[str, str], str]] = {
-    "BTC": _derive_btc,
-    "ETH": _derive_eth,
-    # Arbitrum IS the ETH address (same m/44'/60' derivation) — derivable only
-    # now that we can also spend there; before that it was --dest-only, since
-    # auto-deriving a destination we cannot spend from just parks funds.
-    "ARB": _derive_arb,
-    # Same reasoning as ARB: the C-Chain address IS the ETH address, and
-    # auto-deriving a destination is only honest once we can spend there too.
-    "AVAX": _derive_avax,
-    "BSC": _derive_bsc,  # same again: the BSC address IS the ETH address
-    "TRON": _derive_tron,
-    "DASH": _derive_dash,
-    "ZEC": _derive_zec,
-    "ADA": _derive_ada,
-    "MAYA": _derive_maya,
-    "THOR": _derive_thor,
+    **{chain: _adapter_deriver(factory) for chain, factory in _ADAPTERS.items()},
     # Cosmos Hub: no adapter, receive-only (see RECEIVE_ONLY_CHAINS).
     "GAIA": _derive_gaia,
+}
+# What `address` prints instead of the chain's own name, and after the address.
+_ADDRESS_LABELS = {"GAIA": "ATOM"}
+_ADDRESS_NOTES = {
+    "AVAX": "(same EVM address as ETH; C-Chain)",
+    "GAIA": "(receive-only: swapsack cannot spend it)",
 }
 DERIVABLE_CHAINS = tuple(_DESTINATION_DERIVERS)
 # Chains we can receive on but not spend from (Phase 1 in their design notes,
@@ -2143,10 +2054,9 @@ def cmd_swap(args: argparse.Namespace) -> int:
         return _swap_from_evm(args, evm)
     if chain == "TRON":  # native TRX (TRC-20 tokens not yet a source)
         return _swap_from_tron(args)
-    if chain == "MAYA":  # native CACAO (Cosmos MsgDeposit; Maya-only)
-        return _swap_from_cosmos(args, _maya_adapter)
-    if chain == "THOR":  # native RUNE (Cosmos MsgDeposit)
-        return _swap_from_cosmos(args, _thor_adapter)
+    cosmos = _COSMOS_ADAPTERS.get(chain)  # native CACAO / RUNE
+    if cosmos is not None:
+        return _swap_from_cosmos(args, cosmos)
     print(f"swap source {args.from_} is not implemented yet", file=sys.stderr)
     return 2
 
@@ -2203,10 +2113,9 @@ def cmd_send(args: argparse.Namespace) -> int:
         return _send_evm(args, evm)
     if chain == "TRON":  # native TRX and TRC-20 tokens (USDT-TRON)
         return _send_tron(args)
-    if chain == "MAYA":  # native CACAO (Cosmos MsgSend)
-        return _send_cosmos(args, _maya_adapter)
-    if chain == "THOR":  # native RUNE (Cosmos MsgSend)
-        return _send_cosmos(args, _thor_adapter)
+    cosmos = _COSMOS_ADAPTERS.get(chain)  # native CACAO / RUNE
+    if cosmos is not None:
+        return _send_cosmos(args, cosmos)
     print(f"send for {args.asset} is not implemented yet", file=sys.stderr)
     return 2
 

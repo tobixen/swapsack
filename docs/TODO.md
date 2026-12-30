@@ -220,19 +220,7 @@ labels, not lookups.
   correction: the *EVM-to-EVM* half of this is already done — `EthAdapter`
   parameterizes `chain_id` and `chains/bsc.py` proves the subclass shape works,
   so BSC/ARB/AVAX do **not** wait on it. What is left is genuinely the TRON
-  sharing, which no other item blocks. It is therefore no longer "the
-  highest-leverage refactor here"; **A5 is** (see next), because a second
-  spendable EVM chain multiplies the `chain == "ETH"` branches.
-- **A5** — table-drive the CLI per-chain factories / `_resolve_destination` /
-  `cmd_address` / `_swap_from_*`. **Partly done**: adding Arbitrum forced the
-  EVM half, so `_EVM_ADAPTERS` now joins `_UTXO_ADAPTERS` and `cmd_send`,
-  `cmd_swap` and `_liquidity` dispatch through it instead of branching on
-  `chain == "ETH"`. What is left is the account-model stragglers that still
-  have their own branches — TRON, MAYA, THOR — plus `cmd_address`, which still
-  hand-lists every adapter — adding Avalanche meant editing it, its help
-  string and `_wallet_adapters` by hand, three places one table would make
-  one — (and so is the thing that silently forgets a new
-  chain).
+  sharing, which no other item blocks.
 - **A7** — split `base.ChainAdapter` into `WalletChain` vs `SourceChain` (Tron is
   destination-only). The `swap.SwapSource` protocol already exists from A4.
 - **C-list** — one `ThreadPoolExecutor` per scan; `quote` memo row alignment;
