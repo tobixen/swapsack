@@ -16,7 +16,9 @@ fetched as a narrow hourly window, or, when several do, first as one span.
 Both are whole UTC days: an exact time could be matched with the public
 transaction it belongs to.
 Every request counts against a :class:`Budget` shared by the whole report;
-once it is spent, what is left goes unpriced, and says so.
+once it is spent, what is left goes unpriced, and says so. A refusal
+(HTTP 429 or 503) ends the requests too, without waiting it out: what was
+fetched before it is kept, so a later rerun asks only for the rest.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from swapsack.net import HTTP_ERRORS
+from swapsack.net import HTTP_ERRORS, RateLimited
 from swapsack.pricefeed import MAX_HISTORY_DAYS
 
 if TYPE_CHECKING:
@@ -157,13 +159,14 @@ class PriceCache:
 
 @dataclasses.dataclass
 class Budget:
-    """The price requests one report may still make."""
+    """The price requests one report may still make: none after a refusal."""
 
     limit: int
     used: int = 0
+    refused: bool = False
 
     def take(self) -> bool:
-        if self.used >= self.limit:
+        if self.refused or self.used >= self.limit:
             return False
         self.used += 1
         return True
@@ -245,16 +248,26 @@ def resolve(
             if t >= earliest and lookup(points, t, now=now) is None
         )
 
+    def stopped(why: str) -> None:
+        when = "later rerun" if budget.refused else "rerun"
+        hint = f"fetched prices are kept, so a {when} gets further"
+        if not any(hint in reason for reason in reasons):
+            reasons.append(f"{why}; {hint}")
+
     def get(start: datetime, end: datetime) -> bool:
         if not budget.take():
-            if "limit" not in " ".join(reasons):
-                reasons.append(
-                    f"price request limit ({budget.limit}) reached; "
-                    "fetched prices are kept, so a rerun gets further"
-                )
+            stopped(
+                "the price feed refused an earlier request"
+                if budget.refused
+                else f"price request limit ({budget.limit}) reached"
+            )
             return False
         try:
             new = fetch(max(start, earliest), min(end, now))
+        except RateLimited as exc:
+            budget.refused = True
+            stopped(f"price lookup failed ({exc})")
+            return False
         except (*HTTP_ERRORS, OSError, ValueError, KeyError, TypeError) as exc:
             reasons.append(f"price lookup failed ({exc})")
             return True

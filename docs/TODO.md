@@ -443,13 +443,17 @@ So no `~` marker; an unconfirmed row simply shows today's rate.
   `/coins/{id}/market_chart/range` returns hourly prices for a range of up to
   90 days in one call (longer ranges degrade to daily), so a listing costs
   about one request per priced asset per 90 days covered, whatever its
-  length (native coin only today; token rows would add their own). The
+  length (native coin only today; token rows would add their own).
+  `pricecache.resolve` does not do this yet: it asks for one span, daily
+  points when that is over 90 days, and then for a window per row still
+  unpriced. Teach it to split a span into hourly chunks of at most 90 days
+  before `history` uses it, or a long listing needs many reruns. The
   keyless tier's limit is low but this needs at most a handful of calls.
-- **A 429 must not throw away what was already fetched.** `PriceFeed` runs
-  with `retries=0`, so a throttled window fails at once. Only that window's
-  rows may go blank; the others keep their rates. Whether to wait out
-  `Retry-After` for a listing (unlike the swap path, nothing is waiting on
-  it) is still open.
+- **A 429 must not throw away what was already fetched.** Price the rows
+  through `pricecache.resolve` and store what it fetched in `PriceCache`, as
+  `balance --lp-yield` does. The first 429 ends the price requests, only the
+  rows still missing a rate go blank, and a later rerun asks for those alone.
+  By decision, a listing does not wait out `Retry-After`.
 - **The keyless tier reaches back 365 days only.** Older rows show `n/a`,
   never a guessed or nearest-available price.
 - **Advisory, like the rest of `pricefeed.py`.** A price failure leaves the

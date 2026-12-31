@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from swapsack.net import HostUnreachable, RateLimited, ServiceUnavailable
 from swapsack.pricecache import (
     DEFAULT_MAX_REQUESTS,
     STABLE_MOVE,
@@ -287,6 +288,65 @@ def test_a_failed_fetch_leaves_the_moment_unpriced_with_its_reason():
 
     prices, _, reason = resolve([NOW - 10 * D], [], broken, now=NOW, budget=Budget(5))
     assert prices == {} and "failed" in reason
+
+
+@pytest.mark.parametrize(
+    "refusal", [RateLimited("HTTP 429"), ServiceUnavailable("HTTP 503: maintenance")]
+)
+def test_a_throttle_ends_the_requests_but_keeps_what_was_fetched(refusal):
+    """Asking on is what a throttled feed punishes; a later rerun fills the rest."""
+    moments = [NOW - days * D + 5 * H for days in (300, 200, 100)]
+    asked: list = []
+    refuse_at = 3
+
+    def feed(start, end):  # daily over a long span, else hourly; always moving
+        asked.append((start, end))
+        if len(asked) == refuse_at:
+            raise refusal
+        step = D if end - start > 90 * D else H
+        points, t = [], start
+        while t <= end:
+            points.append((t, 100.0 * (1.05 ** ((t - NOW) / D))))
+            t += step
+        return points
+
+    budget = Budget(5)
+    prices, new, reason = resolve(moments, [], feed, now=NOW, budget=budget)
+    assert len(asked) == 3
+    assert set(prices) == {moments[0]}
+    assert str(refusal) in reason and reason.count("later rerun") == 1
+
+    # The next coin of the same report does not ask either, and says why.
+    other = _Fetcher()
+    prices, _, reason = resolve([NOW - 50 * D], [], other, now=NOW, budget=budget)
+    assert other.windows == [] and prices == {}
+    assert "refused" in reason and "later rerun" in reason
+    assert "limit" not in reason
+
+    # A rerun asks for the two missing windows only.
+    asked.clear()
+    refuse_at = 0
+    prices, _, reason = resolve(moments, new, feed, now=NOW, budget=Budget(5))
+    assert set(prices) == set(moments) and reason is None
+    assert len(asked) == 2
+    for (start, end), moment in zip(asked, moments[1:], strict=True):
+        assert start <= moment <= end and end - start <= 2 * D
+
+
+def test_another_failure_does_not_end_the_requests():
+    """A timeout is one request's bad luck, not the feed asking for a pause."""
+    moments = [NOW - 200 * D, NOW - 100 * D]
+    hourly = _Fetcher()
+    asked: list = []
+
+    def flaky(start, end):
+        asked.append((start, end))
+        if len(asked) == 1:
+            raise HostUnreachable("timed out")
+        return hourly(start, end)
+
+    prices, _, _ = resolve(moments, [], flaky, now=NOW, budget=Budget(5))
+    assert len(asked) == 3 and set(prices) == set(moments)
 
 
 def test_the_default_cap_is_small():

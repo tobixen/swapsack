@@ -126,7 +126,8 @@ zero: USDT-ETH, ETH-ARB, USDC-ARB, AVAX, USDC-AVAX, USDT-AVAX, BNB, DASH, RUNE
   movement: within the hour for the last day, a day for a stable price within
   90 days, a week for a stable older one; a moving price gets an hourly window.
   At most `--max-price-requests` (default 5, `[prices] max_requests`) go out
-  per report; what is left reads `n/a`, and a rerun gets further. A figure that
+  per report, and none after CoinGecko refuses one (HTTP 429 or 503); what is
+  left reads `n/a`, and a later rerun gets further. A figure that
   cannot be stated reads `n/a` with the reason on a `?` line: a history that
   does not add up to the position's units, the request limit, or a flow older
   than the 365 days the keyless price feed reaches back. Yield is counted per
