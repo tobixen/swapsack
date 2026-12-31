@@ -533,44 +533,6 @@ already in flight tries it on its own before the pin moves, so up to
 printed once per worker. Funds are unaffected. A lock around the pin, or
 having the first failure decide for the rest, would fix it.
 
-## Upstream: the lychee pre-commit hook misreads `rev` under `git push`
-
-`.pre-commit-config.yaml` pins `rev: lychee-v0.24.2` and *also* passes
-`LYCHEE_VERSION=0.24.2` as the hook's first argument. The duplication is a
-workaround, and the two must be bumped together — including after a
-`pre-commit autoupdate`, which will move `rev` and leave the argument behind.
-
-The bug is upstream, in lycheeverse/lychee's `scripts/lychee_pre_commit.sh`. It
-works its own version out with:
-
-```sh
-tag="$(git describe --tags --exact-match --match 'lychee-*v*' 2>/dev/null || true)"
-```
-
-expecting to run inside pre-commit's cached clone of the lychee repository. But
-git exports `GIT_DIR` into every hook process, so under `git push` that command
-runs against **the repository being pushed** instead. swapsack has no `lychee-*`
-tag, the match fails, and the hook exits 100 with
-
-    lychee pre-commit requires 'rev' to be a versioned release tag,
-    such as 'lychee-v0.XX.0'
-
-which is misleading: the rev is valid and exists upstream; the probe is looking
-at the wrong repository. The symptom is that **every** `git push` from the repo
-is refused, while `pre-commit run lychee --hook-stage pre-push --all-files`
-passes — a difference that makes it look like a mystery until you notice only
-the hook path is affected.
-
-The script's own escape hatch (a `LYCHEE_VERSION=...` first argument, which
-skips the probe) is what we use. The proper fix upstream is for the script to
-resolve its own directory explicitly rather than trusting the ambient git
-environment — e.g. `git --git-dir="$LYCHEE_DIR/.git"`, or clearing `GIT_DIR`,
-`GIT_WORK_TREE` and `GIT_INDEX_FILE` before the describe.
-
-**Not yet reported.** Worth filing against lycheeverse/lychee; anyone using that
-hook at the `pre-push` stage hits it. Drop the workaround here once it is fixed
-and released.
-
 ## `create-request`: fresh addresses instead of `--reuse`
 
 Every request hands out the chain's one receive address, which is why `--reuse`

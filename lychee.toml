@@ -14,6 +14,9 @@ exclude = [
   # Volunteer-run signet faucet that goes offline for days (bot abuse, 522s);
   # an outage there must not block a push.
   '^https?://signetfaucet\.com(/|$|[?#])',
+  # Testnet3 faucet that some ISP filters (Telenor's Nettvern) redirect to a
+  # warning page with another certificate; that must not block a push.
+  '^https?://coinfaucet\.eu(/|$|[?#])',
 ]
 
 # Hosts that rate-limit or block automated requests still count as reachable.
