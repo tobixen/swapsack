@@ -202,6 +202,19 @@ def base58check_encode(payload: bytes) -> str:
     return "1" * pad + out
 
 
+def _never_connected(exc: Exception) -> bool:
+    """Whether a ``requests`` error proves that no connection was made.
+
+    ``requests`` uses ``ConnectionError`` for a refused connection and for one
+    that broke after the request was sent; only the urllib3 error inside tells
+    them apart. Anything not recognised counts as connected.
+    """
+    from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+
+    reason = getattr(exc.args[0], "reason", None) if exc.args else None
+    return isinstance(reason, (ConnectTimeoutError, NewConnectionError))
+
+
 class TronAdapter(HttpClient):
     chain = "TRON"
     asset = "TRON.TRX"
@@ -683,8 +696,10 @@ class TronAdapter(HttpClient):
             raise BroadcastError(f"{failed}: {exc!r}") from exc
 
     def broadcast(self, raws: list) -> str:  # noqa: ANN001 (list of tronpy tx)
+        import requests
         from tronpy.exceptions import (
             ApiError,
+            BadSignature,
             TaposError,
             TransactionError,
             TvmError,
@@ -694,6 +709,7 @@ class TronAdapter(HttpClient):
 
         tron_errors = (
             ApiError,
+            BadSignature,
             TaposError,
             TransactionError,
             TvmError,
@@ -713,5 +729,25 @@ class TronAdapter(HttpClient):
                         "leave some TRX headroom below your balance (~1 TRX)."
                     )
                 raise BroadcastError(msg) from exc
+            except (
+                requests.RequestException,
+                # tronpy, on an answer of another shape than it expects
+                AttributeError,
+                LookupError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                if _never_connected(exc):
+                    raise BroadcastError(
+                        f"could not connect to the TRON node, nothing was sent: {exc}"
+                    ) from exc
+                # Not `swapsack status`: it knows a TRON txid only once a swap
+                # vault has seen it, and calls a plain send "not observed".
+                raise BroadcastError(
+                    f"{exc!r} — but the node may still have relayed it: check "
+                    f"https://tronscan.org/#/transaction/{tx.txid} before retrying. "
+                    "It expires about a minute after signing, so if it is not "
+                    "there after a few minutes, it most likely did not go out."
+                ) from exc
             txid = tx.txid
         return txid

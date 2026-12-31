@@ -6,7 +6,13 @@ import time
 
 import pytest
 import requests
-from tronpy.exceptions import ApiError
+from tronpy.exceptions import ApiError, BadSignature
+from urllib3.exceptions import (
+    ConnectTimeoutError,
+    MaxRetryError,
+    NewConnectionError,
+    ProtocolError,
+)
 
 pytest.importorskip("eth_account")
 
@@ -386,6 +392,63 @@ def test_broadcast_translates_tronpy_error_with_headroom_hint():
         adapter.broadcast([_FakeTx()])
     # The opaque node error is wrapped and given an actionable hint.
     assert "headroom" in str(exc.value).lower()
+
+
+def _broadcast_failing_with(error):
+    built, client = _real_tron_tx(expires_in_ms=50_000)
+    [signed] = TronAdapter().sign(built)
+
+    def fail(tx):
+        raise error
+
+    client.broadcast = fail
+    with pytest.raises(BroadcastError) as exc:
+        TronAdapter().broadcast([signed])
+    assert exc.value.__cause__ is error
+    return str(exc.value), signed.txid
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.ReadTimeout("Read timed out."),
+        requests.ConnectionError(ProtocolError("Connection aborted.")),
+        requests.HTTPError("502 Server Error: Bad Gateway"),
+        requests.JSONDecodeError("Expecting value", "<html>", 0),
+        requests.ConnectTimeout(),  # nothing in it to tell what happened
+        # tronpy, on an answer that is valid JSON but not an object
+        AttributeError("'NoneType' object has no attribute 'get'"),
+        KeyError("txid"),
+    ],
+)
+def test_broadcast_without_an_answer_says_it_may_have_gone_out(error):
+    # tronpy talks to the node with requests, whose errors nothing else catches.
+    message, txid = _broadcast_failing_with(error)
+    assert "may still have" in message
+    assert f"https://tronscan.org/#/transaction/{txid}" in message
+    assert "nothing was sent" not in message
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.ConnectionError(
+            MaxRetryError(None, "/", NewConnectionError(None, "refused"))
+        ),
+        requests.ConnectTimeout(
+            MaxRetryError(None, "/", ConnectTimeoutError("timed out"))
+        ),
+    ],
+)
+def test_broadcast_that_never_reached_the_node_says_nothing_was_sent(error):
+    message, _ = _broadcast_failing_with(error)
+    assert "nothing was sent" in message
+    assert "may still have" not in message
+
+
+def test_broadcast_with_a_refused_signature_gives_the_reason():
+    message, _ = _broadcast_failing_with(BadSignature("validate signature error"))
+    assert message == "validate signature error"
 
 
 # --- Phase 2 scaffold: TRC-20 transfer (USDT-TRON deposit) mechanics ---

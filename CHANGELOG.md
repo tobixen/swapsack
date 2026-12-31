@@ -271,6 +271,9 @@ automatically from git tags (PEP 440 / SemVer).
   transaction than the one that was checked. A mismatch is now refused.
 - **TRON: a node failing at the moment of signing gives an error message**,
   not a traceback.
+- **TRON: a node that does not answer a broadcast no longer gives a
+  traceback.** The transaction may have gone out all the same, so the error
+  now says so and links to where to check before sending again.
 - **`balance` shows USDT-TRON again.** Since 0.2.0 it was left off the sheet
   without a word: no row, no mention under `zero:`, and missing from the
   total. The funds were never affected.
