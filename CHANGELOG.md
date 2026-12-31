@@ -15,7 +15,7 @@ automatically from git tags (PEP 440 / SemVer).
   came out or was refunded, with the payout tx. A script that parsed the
   old output must add `--json`, which prints one JSON document: the
   `backend` that answered and the protocol's body (`status`, `order`,
-  `swap` or `native_tx`), plus, for a BTC or EVM txid, what the
+  `swap` or `native_tx`), plus, for a BTC, DASH or EVM txid, what the
   transaction did on-chain under `onchain` (EVM wei amounts as decimal
   strings, which jq does not round), with every
   human-readable line on stderr. When
@@ -24,6 +24,11 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Added
 
+- **`status` shows what a Dash transaction did on-chain**, as it does for BTC:
+  inputs, outputs and fee. A hash that Bitcoin has not seen is looked up on
+  Dash; `--dash-api` picks the explorer. When Bitcoin's or Dash's explorers
+  cannot be asked and no other chain has the hash, it says so and exits 1,
+  instead of calling the transaction not observed.
 - **Chainflip swaps can pay out on Tron**, in TRX or USDT-TRON, from BTC,
   ETH, ARB and their tokens. They used to be quoted only. `status` and
   `bump` show such a payout as its `T…` address, and `bump --dest` checks

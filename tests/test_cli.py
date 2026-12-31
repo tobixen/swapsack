@@ -3226,6 +3226,90 @@ def no_onchain_btc(monkeypatch):
             return None
 
     monkeypatch.setattr(cli, "_btc_adapter", lambda args, passphrase="": NoTx())
+    monkeypatch.setattr(cli, "_dash_adapter", lambda args, passphrase="": NoTx())
+
+
+@pytest.mark.parametrize("btc_down", [False, True])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_status_shows_a_dash_transaction(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip, btc_down, as_json
+):
+    """A Dash txid looks like a Bitcoin one, so Dash is asked when Bitcoin has
+    not seen it, and also when Bitcoin could not be asked."""
+    import swapsack.cli as cli
+    from swapsack.chains.base import TxEntry, TxSummary
+    from swapsack.net import HostUnreachable
+
+    class Chain:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def fetch_tx(self, txid):
+            if self.answer is None:
+                raise HostUnreachable("gone")
+            return self.answer
+
+    tx = TxSummary(
+        txid="ab" * 32,
+        confirmed=True,
+        block_height=2400000,
+        block_time=1,
+        fee=227,
+        vsize=227,
+        inputs=(TxEntry(value=1227, address="Xin"),),
+        outputs=(TxEntry(value=1000, address="Xout"),),
+    )
+    if btc_down:
+        monkeypatch.setattr(cli, "_btc_adapter", lambda a, passphrase="": Chain(None))
+    monkeypatch.setattr(cli, "_dash_adapter", lambda a, passphrase="": Chain(tx))
+    monkeypatch.setattr(cli, "_eur_suffix", lambda *a, **kw: "")
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [_StubBackend("maya", NOT_OBSERVED)],
+    )
+    argv = ["status", "ab" * 32] + (["--json"] if as_json else [])
+    assert cli.cmd_status(build_parser().parse_args(argv)) == 0
+    captured = capsys.readouterr()
+    text = captured.err if as_json else captured.out
+    assert "on-chain (DASH): confirmed in block 2400000" in text
+    assert "out: 1000 duffs -> Xout" in text
+    assert "fee: 227 duffs @ 1.00 duffs/vB" in text
+    if as_json:
+        assert json.loads(captured.out)["onchain"]["chain"] == "DASH"
+
+
+@pytest.mark.parametrize("down", [("BTC",), ("DASH",), ("BTC", "DASH")])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_status_says_the_lookup_was_incomplete_when_no_explorer_answered(
+    monkeypatch, capsys, no_onchain_btc, no_chainflip, down, as_json
+):
+    """After an unclear broadcast the wallet says to check `status` before
+    trying again, so "could not ask" must not read as "never seen"."""
+    import swapsack.cli as cli
+    from swapsack.net import HostUnreachable
+
+    def gone(args, passphrase=""):
+        raise HostUnreachable("gone")
+
+    for chain in down:
+        monkeypatch.setattr(cli, f"_{chain.lower()}_adapter", gone)
+    monkeypatch.setattr(
+        "swapsack.backends.default_backends",
+        lambda: [_StubBackend("thorchain", NOT_OBSERVED)],
+    )
+    argv = ["status", "ab" * 32] + (["--json"] if as_json else [])
+    assert cli.cmd_status(build_parser().parse_args(argv)) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"could not ask {'/'.join(down)}" in captured.err
+    assert "lookup was incomplete" in captured.err
+    assert "not a swap inbound" not in captured.err
 
 
 @pytest.fixture
@@ -6237,7 +6321,7 @@ def _stub_chainflip(monkeypatch, status):
     import swapsack.cli as cli
 
     monkeypatch.setattr(cli, "_chainflip_client", lambda args: _cf_client(status))
-    monkeypatch.setattr(cli, "_print_onchain_tx", lambda args: None)
+    monkeypatch.setattr(cli, "_print_onchain_tx", lambda args: (None, []))
     monkeypatch.setattr(
         "swapsack.backends.default_backends",
         lambda: [_StubBackend("thorchain", NOT_OBSERVED)],

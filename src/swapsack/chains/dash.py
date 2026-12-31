@@ -283,6 +283,25 @@ class EndpointDown(HostUnreachable):
     """An endpoint that answered with a 5xx: broken, not an answer about the address."""
 
 
+def _never_seen(resp: niquests.Response, base: str) -> bool:
+    """Whether a ``/tx/<txid>`` answer means the explorer does not know the tx.
+
+    Insight says so with a 404. Blockbook answers 400 to that and to trouble in
+    its own node alike, and then adds the cause: "Transaction '…' not found
+    (<cause>)".
+    """
+    if not is_blockbook(base):
+        return resp.status_code == 404
+    if resp.status_code != 400:
+        return False
+    try:
+        body = resp.json()
+    except ValueError:
+        return False
+    error = body.get("error") if isinstance(body, dict) else None
+    return isinstance(error, str) and error.endswith("' not found")
+
+
 class DashAdapter(HttpClient, UtxoTxBuilder):
     """ChainAdapter for Dash (legacy P2PKH): hold, balance, send, sweep."""
 
@@ -405,6 +424,22 @@ class DashAdapter(HttpClient, UtxoTxBuilder):
             for t, n, v, x in self._on_any(op)
             if (confirmed := x.get("confirmations", 0) > 0) or include_unconfirmed
         ]
+
+    def fetch_tx(self, txid: str) -> TxSummary | None:
+        """What a broadcast tx did, or None if this chain has never seen it."""
+
+        def op(base: str) -> TxSummary | None:
+            resp = self._get(f"{base}/tx/{txid}")
+            if _never_seen(resp, base):
+                return None
+            if resp.status_code == 400:
+                raise EndpointDown(f"{urlsplit(base).netloc}: HTTP 400")
+            payload = self._checked(resp, base).json()
+            if is_blockbook(base):
+                return parse_blockbook_tx(payload)
+            return parse_insight_tx(payload)
+
+        return self._on_any(op)
 
     def fetch_balance(self, address: str) -> int:
         return self.address_info(address).confirmed

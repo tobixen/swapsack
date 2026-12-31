@@ -4910,7 +4910,7 @@ def _tx_json(tx) -> dict:  # noqa: ANN001
 
 
 def _tx_summary_json(tx: TxSummary) -> dict[str, object]:
-    """A BTC tx as Esplora reports it, for ``status --json``; OP_RETURN bytes as hex."""
+    """A BTC or DASH tx for ``status --json``; OP_RETURN bytes as hex."""
 
     def entry(e: TxEntry) -> dict[str, object]:
         d = dataclasses.asdict(e)
@@ -5120,18 +5120,23 @@ def _status(args: argparse.Namespace, doc: dict[str, object] | None) -> int:
     # swap-observation view — that is the useful part for a plain send. A
     # 0x-prefixed hash is an EVM one and can never be a Bitcoin txid, so it is
     # read from the EVM chains instead of costing an Esplora round trip; a bare
-    # 64-hex hash could be a BTC (or DASH/ZEC) txid.
+    # 64-hex hash could be a BTC, DASH or ZEC txid (the last is not looked up).
     tx: TxSummary | None = None
     evm_tx = None
-    evm_unasked: list[str] = []
     if _is_evm_txid(args.txid):
-        evm_tx, evm_unasked = _print_onchain_evm_tx(args)
+        evm_tx, unasked = _print_onchain_evm_tx(args)
+        found_onchain = evm_tx is not None
         if doc is not None and evm_tx is not None:
             doc["onchain"] = _evm_tx_json(evm_tx)
     else:
-        tx = _print_onchain_tx(args)
-        if doc is not None and tx is not None:
-            doc["onchain"] = _tx_summary_json(tx)
+        found_on, unasked = _print_onchain_tx(args)
+        found_onchain = found_on is not None
+        if found_on is not None:
+            chain, onchain = found_on
+            if doc is not None:
+                doc["onchain"] = {"chain": chain, **_tx_summary_json(onchain)}
+            # Chainflip has no Dash vaults, so only a BTC tx can be its deposit.
+            tx = onchain if chain == "BTC" else None
 
     # Chainflip before the thornode backends, because a Chainflip vault swap is
     # invisible to them: thornode would answer "not observed", which reads as
@@ -5266,16 +5271,18 @@ def _status(args: argparse.Namespace, doc: dict[str, object] | None) -> int:
             file=sys.stderr,
         )
         return 1
-    if evm_tx is None and evm_unasked:
+    if unasked and not found_onchain:
         # Same footing as an unreachable thornode: a chain that could not be
         # asked may be the one the transaction is on (a Chainflip vault call,
         # which thornode never observes), so "not a swap inbound" would be a
-        # guess presented as an answer.
+        # guess presented as an answer. Nor may a transfer that was broadcast
+        # read as never seen: the user would send it again.
+        kind = "EVM" if _is_evm_txid(args.txid) else "BTC/DASH"
         print(
             f"not observed by {names}, and could not ask "
-            f"{'/'.join(evm_unasked)} about this hash: the EVM lookup was "
-            "incomplete, so whether it is a transaction there — a Chainflip "
-            "vault swap, say — is unknown. Try again later.",
+            f"{'/'.join(unasked)} about this hash: the {kind} lookup was "
+            "incomplete, so whether it is a transaction there — a plain send "
+            "or a Chainflip vault swap, say — is unknown. Try again later.",
             file=sys.stderr,
         )
         return 1
@@ -5649,42 +5656,69 @@ def _op_return_protocol(data: bytes | None) -> str:
     return f"THORChain/Maya memo {memo!r}"
 
 
-def _print_onchain_tx(args: argparse.Namespace) -> TxSummary | None:
-    """Print what a BTC transaction actually did, if the hash is one. Best-effort.
+def _find_utxo_tx(
+    args: argparse.Namespace,
+) -> tuple[tuple[str, str, TxSummary] | None, list[str]]:
+    """The chain a bare txid is on, its base unit and the transaction; and the
+    chains that could not be asked.
 
-    Queries Esplora directly (no keystore — a txid is public), so it works for a
-    hash the wallet did not create. A miss (not a BTC tx / not yet propagated /
-    Esplora down) prints nothing and never raises: the swap-stage view below is
-    the fallback.
-
-    Returns the transaction it printed, so the caller can go on to read a
-    Chainflip vault swap out of its OP_RETURN without fetching it twice.
+    The hash does not say which chain it belongs to: Bitcoin is asked first,
+    and Dash when Bitcoin has not seen it or cannot be asked.
     """
-    try:
-        with _btc_adapter(args) as adapter:
-            tx = adapter.fetch_tx(args.txid)
-    except (*HTTP_ERRORS, ValueError):
-        return None
-    if tx is None:
-        return None
+    unasked: list[str] = []
+    for chain, unit, open_adapter in (
+        ("BTC", "sats", _btc_adapter),
+        ("DASH", "duffs", _dash_adapter),
+    ):
+        try:
+            with open_adapter(args) as adapter:
+                tx = adapter.fetch_tx(args.txid)
+        except (*HTTP_ERRORS, ValueError):
+            unasked.append(chain)
+            continue
+        if tx is not None:
+            return (chain, unit, tx), unasked
+    return None, unasked
+
+
+def _print_onchain_tx(
+    args: argparse.Namespace,
+) -> tuple[tuple[str, TxSummary] | None, list[str]]:
+    """Print what a BTC or DASH transaction did, if the hash is one. Best-effort.
+
+    Queries the explorers directly (no keystore — a txid is public), so it works
+    for a hash the wallet did not create. A miss (not a tx there / not yet
+    propagated / explorer down) prints nothing and never raises: the swap-stage
+    view below is the fallback.
+
+    Returns the chain and the transaction it printed, so the caller can go on to
+    read a Chainflip vault swap out of its OP_RETURN without fetching it twice,
+    and the chains that could not be asked: a miss there is no answer.
+    """
+    found, unasked = _find_utxo_tx(args)
+    if found is None:
+        return None, unasked
+    chain, unit, tx = found
 
     where = (
         f"confirmed in block {tx.block_height}"
         if tx.confirmed
         else "unconfirmed (in mempool)"
     )
-    print(f"on-chain (BTC): {where}")
-    print(f"  in:  {tx.total_in} sats over {len(tx.inputs)} input(s)")
+    print(f"on-chain ({chain}): {where}")
+    print(f"  in:  {tx.total_in} {unit} over {len(tx.inputs)} input(s)")
     for o in tx.outputs:
         if o.op_return:
             print(f"  out: OP_RETURN ({_op_return_protocol(o.op_return_data)})")
             continue
-        print(f"  out: {o.value} sats -> {o.address}")
-    fee_eur = _eur_suffix(tx.fee / THORCHAIN_UNIT, "BTC", price_check=args.price_check)
-    print(f"  fee: {tx.fee} sats @ {tx.fee_rate:.2f} sats/vB ({tx.vsize} vB){fee_eur}")
+        print(f"  out: {o.value} {unit} -> {o.address}")
+    fee_eur = _eur_suffix(tx.fee / THORCHAIN_UNIT, chain, price_check=args.price_check)
+    print(
+        f"  fee: {tx.fee} {unit} @ {tx.fee_rate:.2f} {unit}/vB ({tx.vsize} vB){fee_eur}"
+    )
     if not tx.has_op_return:
         print("  note: no OP_RETURN — a plain send, not a swap (no vault to track)")
-    return tx
+    return (chain, tx), unasked
 
 
 # --- EVM transactions ----------------------------------------------------------
@@ -6777,6 +6811,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the protocol's own status body instead of a short summary",
     )
+    s.add_argument("--dash-api", help=DASH_API_HELP)
     _add_evm_rpc_args(s)
     _add_price_check_args(s)
     s.set_defaults(func=cmd_status)

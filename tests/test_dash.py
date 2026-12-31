@@ -1251,3 +1251,87 @@ def test_a_throttled_insight_falls_over():
 
     a._get = fake_get
     assert a.address_info("Xa").has_history
+
+
+# --- one transaction by its id (`status`) -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "base, payload, parse",
+    [
+        (INSIGHT, INSIGHT_TX, "parse_insight_tx"),
+        (BLOCKBOOK, BLOCKBOOK_TX, "parse_blockbook_tx"),
+    ],
+)
+def test_fetch_tx_reads_from_insight_and_from_blockbook(base, payload, parse):
+    """The two give amounts in different units, so the parser matters."""
+    from swapsack.chains import dash
+
+    urls = []
+
+    def fake_get(url, **kwargs):
+        urls.append(url)
+        return _Resp(payload)
+
+    a = DashAdapter(base)
+    a._get = fake_get
+    tx = a.fetch_tx("ab" * 32)
+    assert urls == [f"{base}/tx/{'ab' * 32}"]
+    assert tx == getattr(dash, parse)(payload)
+    if base == BLOCKBOOK:
+        assert (tx.fee, tx.total_in, tx.block_height) == (4800, 122000, 1988337)
+        assert [o.value for o in tx.outputs] == [117200]
+
+
+NEVER_SEEN = f"Transaction '{'ab' * 32}' not found"
+
+
+@pytest.mark.parametrize(
+    "base, status, payload",
+    [(INSIGHT, 404, None), (BLOCKBOOK, 400, {"error": NEVER_SEEN})],
+)
+def test_fetch_tx_answers_none_for_a_hash_dash_never_saw(base, status, payload):
+    """Insight says 404 and Blockbook 400, for a well-formed hash too."""
+    a = DashAdapter(base)
+    a._get = lambda url, **kwargs: _Resp(payload, status=status)
+    assert a.fetch_tx("ab" * 32) is None
+
+
+@pytest.mark.parametrize(
+    "base, payload",
+    [
+        (INSIGHT, "Loading block index. Code:-28"),
+        (BLOCKBOOK, {"error": f"{NEVER_SEEN} (dial tcp: connection refused)"}),
+        (BLOCKBOOK, "Bad Request"),
+    ],
+)
+def test_fetch_tx_asks_the_next_explorer_when_one_answers_400(base, payload, capsys):
+    """A 400 that does not say "never seen" is trouble in the explorer's node."""
+    from swapsack.net import HostUnreachable
+
+    other = BLOCKBOOK if base == INSIGHT else INSIGHT
+    found = BLOCKBOOK_TX if other == BLOCKBOOK else INSIGHT_TX
+
+    def fake_get(url, **kwargs):
+        if url.startswith(base):
+            return _Resp(payload, status=400)
+        return _Resp(found)
+
+    a = DashAdapter((base, other))
+    a._get = fake_get
+    assert a.fetch_tx("ab" * 32).txid == found["txid"]
+    assert "trying" in capsys.readouterr().err
+
+    a = DashAdapter(base)
+    a._get = fake_get
+    with pytest.raises(HostUnreachable):
+        a.fetch_tx("ab" * 32)
+
+
+def test_fetch_tx_does_not_read_an_outage_as_never_seen():
+    from swapsack.net import HostUnreachable
+
+    a = DashAdapter(BLOCKBOOK)
+    a._get = lambda url, **kwargs: _Resp(status=502)
+    with pytest.raises(HostUnreachable):
+        a.fetch_tx("ab" * 32)

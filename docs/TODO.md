@@ -371,22 +371,21 @@ labels, not lookups.
 
 ## Extend `status <txid>` to every chain
 
-`status` says what a transaction did on-chain for BTC and the EVM chains only.
+`status` says what a transaction did on-chain for BTC, DASH and the EVM chains only.
 A plain `send` is never observed by a swap vault, so this view is the *only*
 useful thing `status` can say about a non-swap tx, and it's missing for every
 other chain. An EVM token call is named, but its recipient and amount are not
 decoded. The README's two feature matrices have a **Track** column for this.
 
 What is left:
-- DASH/ZEC are the cheapest wins — DASH has the same Esplora-ish Insight `/tx`
-  shape (a `parse_tx_summary`-alike over Insight's fields); ZEC needs the tx read
-  back from lightwalletd (transparent in/out only).
+- ZEC: lightwalletd's `GetTransaction` returns the raw transaction only, so the
+  v5 format has to be parsed here (transparent in/out only). The inputs carry
+  no amounts or addresses: each needs its previous transaction as well, and
+  without them there is no fee to show.
 - TRON: `gettransactionbyid` + `gettransactioninfobyid` for the energy/bandwidth
   fee.
 - CACAO/RUNE: the Cosmos tx query (`/cosmos/tx/v1beta1/txs/{hash}`), decoding the
   `MsgSend`/`MsgDeposit` and the fee.
-- Route in `cli._print_onchain_tx` by the same chain-dispatch the rest of the CLI
-  uses instead of hardcoding BTC.
 
 ## Extend `history` / `utxos` to every currency (not just the UTXO chains)
 
