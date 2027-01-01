@@ -7,7 +7,9 @@ with recorded fixtures cannot.
 
 import pytest
 
+from swapsack.backends import get_backend
 from swapsack.cli import ASSET
+from swapsack.streaming import quote_with_streaming
 from swapsack.thorchain import ThorchainClient, ThorchainError, TradingHalted
 
 pytestmark = pytest.mark.network
@@ -15,6 +17,7 @@ pytestmark = pytest.mark.network
 ETH_DEST = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
 BTC_DEST = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
 TRON_DEST = "TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH"
+ZEC_DEST = "t1Hsc1LR8yKnbbe3twRp88p6vFfC5t7DLbs"
 LTC_DEST = "ltc1qjmxnz78nmc8nq77wuxh25n2es7rzm5c2rkk4wh"
 DOGE_DEST = "DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L"
 BCH_DEST = "qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a"
@@ -183,3 +186,25 @@ def test_destination_only_assets_quote_live(asset, dest):
         quote = thor.quote_swap(ASSET["BTC"], ASSET[asset], 5_000_000, dest)
     assert quote.expected_amount_out > 0
     assert quote.memo and dest in quote.memo
+
+
+@pytest.mark.parametrize(
+    ("network", "from_asset", "to_asset", "amount", "dest"),
+    [
+        # Large for the pool: refused at 3% as a single swap, cheap streamed.
+        ("maya", "BTC.BTC", "ZEC.ZEC", 30_000_000, ZEC_DEST),
+        ("thorchain", "LTC.LTC", "ETH.ETH", 30_000_000_000, ETH_DEST),
+    ],
+)
+def test_large_swap_streams_with_a_price_limit_live(
+    network, from_asset, to_asset, amount, dest
+):
+    # Guards what streaming.py assumes of the nodes: liquidity_tolerance_bps is
+    # accepted together with streaming and ends up as the limit in the memo.
+    with get_backend(network).client as node:
+        quote = quote_with_streaming(
+            node, from_asset, to_asset, amount, dest, tolerance_bps=300
+        )
+    assert quote.sub_swaps > 1
+    limit = int(quote.memo.split(":")[3].split("/")[0])
+    assert limit / quote.expected_amount_out == pytest.approx(0.97, abs=1e-4)

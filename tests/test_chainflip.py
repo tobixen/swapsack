@@ -39,6 +39,7 @@ from swapsack.chainflip import (
     prepare_vault_swap,
     select_quote,
 )
+from swapsack.streaming import Streaming
 from swapsack.thorchain import THORCHAIN_UNIT, Quote, SwapFees
 from swapsack.verify import (
     TRON_ASSET_IDS,
@@ -329,12 +330,11 @@ def test_try_quote_declines_a_pair_it_cannot_serve():
     assert backend.client.calls == []
 
 
-def test_try_quote_declines_a_streaming_request():
-    # Streaming is a thornode concept; ruling the backend out beats silently
-    # ignoring the flag and quoting a route the swap would not take.
-    backend = _backend()
-    assert backend.try_quote(BTC, ETH, 10_000_000, None, streaming_interval=1) is None
-    assert backend.client.calls == []
+def test_try_quote_still_competes_when_streaming_is_asked_for():
+    # --stream-interval used to rule this backend out, even as the cheapest.
+    streaming = Streaming(interval=1)
+    quote = _backend().try_quote(BTC, ETH, 10_000_000, None, streaming=streaming)
+    assert quote is not None
 
 
 def test_try_quote_swallows_an_api_error():
@@ -1254,7 +1254,7 @@ def test_swap_status_asks_for_the_txid_it_was_given():
 def test_try_quote_says_why_it_declined():
     backend = _backend()
     reasons = []
-    backend.try_quote(BTC, ETH, 10_000_000, None, streaming_interval=1, reasons=reasons)
+    backend.try_quote(BTC, "MAYA.CACAO", 10_000_000, None, reasons=reasons)
     backend.try_quote(USDC_ETH, ETH, 1, None, reasons=reasons)
-    assert "streaming" in reasons[0]
+    assert "does not trade this pair" in reasons[0]
     assert "too small" in reasons[1]

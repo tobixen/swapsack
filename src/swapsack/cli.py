@@ -41,6 +41,7 @@ from swapsack.chains.history import DEFAULT_TX_LIMIT
 from swapsack.cow import DEFAULT_COW_TOLERANCE_BPS
 from swapsack.keystore import HdKey, Keystore
 from swapsack.net import HTTP_ERRORS, HostUnreachable
+from swapsack.streaming import MIN_SAVING_BPS, MIN_SAVING_EUR, Streaming
 from swapsack.swap import (
     DEFAULT_TOLERANCE_BPS,
     BroadcastError,
@@ -1596,11 +1597,16 @@ def _backends_for(args: argparse.Namespace):  # noqa: ANN202 (list[SwapBackend],
     return [get_backend(args.backend)]
 
 
-def _streaming_kwargs(args: argparse.Namespace) -> dict[str, int | None]:
-    """Streaming-swap quote kwargs from the parsed args (None when not requested)."""
+def _streaming_kwargs(args: argparse.Namespace) -> dict[str, Streaming]:
+    """The ``streaming`` quote kwarg from the parsed args."""
+    price_check = getattr(args, "price_check", False)
     return {
-        "streaming_interval": getattr(args, "stream_interval", None),
-        "streaming_quantity": getattr(args, "stream_quantity", None),
+        "streaming": Streaming(
+            interval=getattr(args, "stream_interval", None),
+            quantity=getattr(args, "stream_quantity", None),
+            enabled=not getattr(args, "no_stream", False),
+            eur_price=(lambda: _eur_price(args.to_)) if price_check else None,
+        )
     }
 
 
@@ -1955,15 +1961,15 @@ def _print_swap_costs(
     price_check: bool,
 ) -> None:
     """Print the itemised quoted-cost breakdown, plus an optional market line."""
-    # A streaming swap: the network split the trade to cut slip. blocks == 0
-    # means it decided no streaming was needed (small/low-slip trade), so the
-    # line only appears when streaming is actually in effect.
-    if getattr(quote, "streaming_swap_blocks", 0):
+    if (sub_swaps := getattr(quote, "sub_swaps", 1)) > 1:
         mins = quote.total_swap_seconds / 60
         print(
-            f"stream:  ~{quote.max_streaming_quantity} sub-swaps over "
+            f"stream:  ~{sub_swaps} sub-swaps over "
             f"{quote.streaming_swap_blocks} blocks (~{mins:.0f} min) to cut slippage"
         )
+    if limit := getattr(quote, "price_limit", 0):
+        floor = limit / asset_unit(ASSET[to_key])
+        print(f"floor:   {floor:.8f} {to_key}; what would pay less is refunded")
     print("cost: (100 bps = 1%)")
     for line in quote.fees.breakdown(to_key):
         print(line)
@@ -6150,9 +6156,8 @@ def _pos_float(value: str) -> float:
 
 
 def _pos_int(value: str) -> int:
-    """argparse type for a positive integer (streaming interval: 0 is NOT "off" —
-    it would request streaming handling, dropping the price tolerance, while the
-    node returns a plain non-streaming quote with LIM=0)."""
+    """argparse type for a positive integer (streaming interval: 0 is NOT "off",
+    which is ``--no-stream``; what it means differs per network)."""
     n = _nonneg_int(value)
     if n < 1:
         raise argparse.ArgumentTypeError(f"must be >= 1, got {n}")
@@ -6284,15 +6289,24 @@ def _add_swap_args(sub: argparse.ArgumentParser) -> None:
         "docs/chainflip-evm.md)",
     )
     _add_price_check_args(sub)
-    sub.add_argument(
+    stream = sub.add_mutually_exclusive_group()
+    stream.add_argument(
         "--stream-interval",
         type=_pos_int,
         metavar="BLOCKS",
-        help="streaming swap: blocks between sub-swaps (>=1). Splits the trade "
-        "over time so each hits the pool smaller, sharply cutting slippage on "
-        "large/thinly-pooled swaps — at the cost of a longer settlement (funds "
-        "in-flight, exposed to price movement). Manages slippage itself, so it "
-        "OVERRIDES --tolerance-bps (the memo limit is set to 0). See docs/streaming.md",
+        help="force a streaming swap on THORChain/Maya, with this many blocks "
+        "between sub-swaps (>=1). Not needed to save money: THORChain streams by "
+        "itself, and by default a Maya swap is streamed when that saves more "
+        f"than {MIN_SAVING_BPS} bps and "
+        f"{MIN_SAVING_EUR:.2f} EUR (only the bps count with --no-price-check). "
+        "cow and chainflip do not stream and still compete on price. "
+        "See docs/streaming.md",
+    )
+    stream.add_argument(
+        "--no-stream",
+        action="store_true",
+        help="never stream: one single swap, which settles faster but slips more "
+        "when it is large for the pool",
     )
     sub.add_argument(
         "--stream-quantity",
@@ -6609,8 +6623,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="max basis points of price tolerance; omit for the backend's own "
         f"default ({DEFAULT_TOLERANCE_BPS} thornode/maya, {DEFAULT_COW_TOLERANCE_BPS} "
         "cow — there it becomes the signed order's on-chain buyAmount floor). "
-        "Raise it for small/high-fee swaps refused at the default. Ignored "
-        "when --stream-interval is set (streaming manages slippage itself)",
+        "Raise it for small/high-fee swaps refused at the default. A "
+        "streamed swap must be quoted within it, and may then lose as much "
+        "again before the rest is refunded",
     )
     s.set_defaults(func=cmd_swap)
 
@@ -6862,6 +6877,11 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(args, "func", None):
         parser.print_help()
         return 1
+    if (
+        getattr(args, "stream_quantity", None) is not None
+        and args.stream_interval is None
+    ):
+        parser.error("--stream-quantity needs --stream-interval")
     try:
         return args.func(args)
     except SwapAborted as exc:

@@ -27,12 +27,12 @@ import os
 from typing import TYPE_CHECKING, Protocol
 
 from swapsack.net import HTTP_ERRORS
+from swapsack.streaming import AUTO_STREAMING, Streaming, quote_with_streaming
 from swapsack.thorchain import (
     DEFAULT_BASE_URLS,
     Quote,
     ThorchainClient,
     ThorchainError,
-    effective_tolerance_bps,
 )
 
 if TYPE_CHECKING:
@@ -70,11 +70,14 @@ class SwapBackend(Protocol):
         destination: str | None,
         *,
         tolerance_bps: int | None = None,
-        streaming_interval: int | None = None,
-        streaming_quantity: int | None = None,
+        streaming: Streaming = AUTO_STREAMING,
         reasons: list[str] | None = None,
     ) -> Quote | CowQuote | ChainflipQuote | None:
-        """A quote, or None; when None, why goes onto ``reasons`` if given."""
+        """A quote, or None; when None, why goes onto ``reasons`` if given.
+
+        A backend that cannot stream ignores ``streaming`` and quotes its
+        ordinary price, which may well be the best one.
+        """
         ...
 
 
@@ -100,31 +103,26 @@ class Backend:
         destination: str | None,
         *,
         tolerance_bps: int | None = None,
-        streaming_interval: int | None = None,
-        streaming_quantity: int | None = None,
+        streaming: Streaming = AUTO_STREAMING,
         reasons: list[str] | None = None,
     ) -> Quote | None:
         """One quote, or None when this backend can't serve the swap (no pool,
         halted, below minimum, no memo, or a network error); the why goes onto
         ``reasons`` when given.
 
-        ``tolerance_bps`` is always passed explicitly (None -> the client omits
-        the param -> no limit — the informational ``quote`` path, where the
-        price must come back even when fees exceed any default tolerance);
-        merely leaving the kwarg off would let the client fall back to its
-        DEFAULT_TOLERANCE_BPS and refuse the quote. Streaming forces LIM=0 via
-        the shared effective_tolerance_bps rule.
+        ``tolerance_bps`` of None means no limit — the informational ``quote``
+        path, where the price must come back even when fees exceed any default
+        tolerance. ``streaming`` decides whether the swap is split.
         """
-        extra: dict[str, int | None] = {
-            "tolerance_bps": effective_tolerance_bps(tolerance_bps, streaming_interval)
-        }
-        if streaming_interval is not None:
-            extra["streaming_interval"] = streaming_interval
-            if streaming_quantity is not None:
-                extra["streaming_quantity"] = streaming_quantity
         try:
-            quote = self.client.quote_swap(
-                from_asset, to_asset, amount, destination, **extra
+            quote = quote_with_streaming(
+                self.client,
+                from_asset,
+                to_asset,
+                amount,
+                destination,
+                tolerance_bps=tolerance_bps,
+                streaming=streaming,
             )
         except (ThorchainError, *HTTP_ERRORS) as exc:
             _note(reasons, str(exc))
@@ -235,17 +233,14 @@ def gather_quotes(
     destination: str | None,
     *,
     tolerance_bps: int | None = None,
-    streaming_interval: int | None = None,
-    streaming_quantity: int | None = None,
+    streaming: Streaming = AUTO_STREAMING,
     refusals: dict[str, str] | None = None,
 ) -> list[tuple[SwapBackend, Quote | CowQuote | ChainflipQuote]]:
     """Quote every backend that can serve this pair; drop the ones that can't.
 
     ``tolerance_bps`` is threaded into each quote, so backend selection happens
-    at the same tolerance the swap will lock in. ``streaming_interval``/
-    ``streaming_quantity`` request a streaming (slip-reducing) quote on the
-    thornode backends — and rule out backends with no streaming concept — so
-    selection reflects the price the swap will actually use.
+    at the same tolerance the swap will lock in. ``streaming`` decides whether
+    the thornode backends split the swap; the others quote their ordinary price.
 
     ``refusals``, when given, collects why each backend that serves the pair
     returned no quote (backend name -> reason), so a caller left with nothing
@@ -262,8 +257,7 @@ def gather_quotes(
             amount,
             destination,
             tolerance_bps=tolerance_bps,
-            streaming_interval=streaming_interval,
-            streaming_quantity=streaming_quantity,
+            streaming=streaming,
             reasons=reasons,
         )
         if quote is not None:

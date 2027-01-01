@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import dataclasses
 import math
-import re
 from typing import Protocol
 
 # DEFAULT_TOLERANCE_BPS lives in thorchain (re-exported here for callers like
 # cli) so the client default and this protocol default can't drift apart.
 from swapsack.liquidity import ProtocolPool
+from swapsack.streaming import AUTO_STREAMING, Streaming, quote_with_streaming
 from swapsack.thorchain import (
     DEFAULT_TOLERANCE_BPS,
     ChainStatus,
@@ -27,22 +27,13 @@ from swapsack.thorchain import (
     PoolProviderPosition,
     Quote,
     ThorchainError,
-    effective_tolerance_bps,
+    tolerance_rejection,
 )
 
 
 class SwapAborted(RuntimeError):
     """Raised when a swap must not proceed (halted chain, too small, unsafe tx)."""
 
-
-# The two wordings of one refusal: the swap's emit, after fees, fell below the
-# limit the quote derived from ``tolerance_bps``. THORChain phrases it at the
-# swap; Maya at its tx-out manager, whose string its own source marks as not to
-# be changed. Both carry the emitted amount and the limit, in that order.
-_TOLERANCE_REJECTIONS = (
-    re.compile(r"emit asset (\d+) less than price limit (\d+)"),
-    re.compile(r"outbound amount does not meet requirements \((\d+)/(\d+)\)"),
-)
 
 _NETWORK_NAMES = {"thorchain": "THORChain", "mayachain": "Maya"}
 # Maya's and THORChain's nominal block time (Maya measured ~5.9 s over 10k
@@ -84,7 +75,7 @@ def _require_tradable(thorchain: ThorchainLike, chain: str) -> ChainStatus:
 
 def is_tolerance_rejection(message: str) -> bool:
     """Whether a quote refusal is the emit falling below the price limit."""
-    return any(p.search(message) for p in _TOLERANCE_REJECTIONS)
+    return tolerance_rejection(message) is not None
 
 
 def explain_quote_error(
@@ -106,10 +97,8 @@ def explain_quote_error(
     the same.
     """
     msg = str(exc)
-    for pattern in _TOLERANCE_REJECTIONS:
-        if (found := pattern.search(msg)) is None:
-            continue
-        emitted, limit = (int(n) for n in found.groups())
+    if (rejection := tolerance_rejection(msg)) is not None:
+        emitted, limit = rejection
         needed = ""
         if limit:
             bps = math.ceil(10000 - (10000 - tolerance_bps) * emitted / limit)
@@ -121,7 +110,7 @@ def explain_quote_error(
             f"{network} rejected the quote: the swap's fees and slippage exceed "
             f"your {tolerance_bps / 100:.2f}% tolerance. On a small swap the "
             f"fixed outbound fee dominates: send more. On a large one slippage "
-            f"does: spread it over blocks with --stream-interval. Or raise "
+            f"does: send less, and do not use --no-stream. Or raise "
             f"--tolerance-bps."
             f"{needed} [{msg}]"
         )
@@ -191,7 +180,8 @@ class ThorchainLike(Protocol):
         *,
         streaming_interval: int | None = None,
         streaming_quantity: int | None = None,
-        tolerance_bps: int = DEFAULT_TOLERANCE_BPS,
+        tolerance_bps: int | None = DEFAULT_TOLERANCE_BPS,
+        liquidity_tolerance_bps: int | None = None,
     ) -> Quote: ...
 
     def mimir(self) -> dict: ...
@@ -363,8 +353,7 @@ def prepare_swap(
     request: SwapRequest,
     now: int,
     tolerance_bps: int = DEFAULT_TOLERANCE_BPS,
-    streaming_interval: int | None = None,
-    streaming_quantity: int | None = None,
+    streaming: Streaming = AUTO_STREAMING,
     **build_kwargs: object,
 ) -> Prepared:
     """Run the chain-agnostic checks, then delegate build+verify to the adapter.
@@ -372,11 +361,10 @@ def prepare_swap(
     Chain-specific inputs (UTXOs/fee_rate/change for BTC; nonce/gas/fees for ETH)
     are passed through ``build_kwargs`` to ``adapter.build_and_verify``.
 
-    ``streaming_interval`` (blocks between sub-swaps) turns this into a streaming
-    swap: the trade is split over blocks to cut slippage. When set, THORChain
-    returns a memo carrying the ``…/interval/quantity`` suffix, which the adapter
-    embeds and the verify gate binds like any other memo. ``streaming_quantity``
-    of ``None``/``0`` lets the network pick the sub-swap count that minimises slip.
+    ``streaming`` says whether the trade may be split over blocks to cut
+    slippage; by default it is when that saves enough. The network then returns
+    a memo carrying an ``…/interval/quantity`` suffix, which the adapter embeds
+    and the verify gate binds like any other memo.
     """
     # A native source (RUNE/CACAO) is deposited to the chain itself via
     # MsgDeposit — there is no external inbound vault to look up. But the deposit
@@ -402,16 +390,16 @@ def prepare_swap(
         _require_tradable(thorchain, adapter.chain)
 
     try:
-        # Streaming drops tolerance_bps (LIM=0) — the same shared rule backend
-        # selection applies, so the executed swap quotes at the same limit.
-        quote = thorchain.quote_swap(
+        # The same decision backend selection made, so the executed swap is
+        # quoted the same way.
+        quote = quote_with_streaming(
+            thorchain,
             request.from_asset,
             request.to_asset,
             request.amount,
             request.destination,
-            streaming_interval=streaming_interval,
-            streaming_quantity=streaming_quantity,
-            tolerance_bps=effective_tolerance_bps(tolerance_bps, streaming_interval),
+            tolerance_bps=tolerance_bps,
+            streaming=streaming,
         )
     except ThorchainError as exc:
         raise SwapAborted(

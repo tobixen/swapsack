@@ -8,6 +8,17 @@ automatically from git tags (PEP 440 / SemVer).
 
 ### Changed
 
+- **Swaps are streamed by default when that saves money**: on Maya, when it
+  gains more than 10 bps and more than €0.20 (THORChain already streams by
+  itself). `--no-stream` forces a single swap; `--stream-interval` still
+  forces streaming, but no longer rules out CoW and Chainflip, which may be
+  cheaper.
+- **Swaps streamed with `--stream-interval` have a price limit.** They used
+  to accept any price. Now the quote must be within `--tolerance-bps`, and
+  sub-swaps that fall further than that below the quote are refunded. `swap`
+  prints the least output it accepts on a `floor:` line.
+- **`--stream-quantity` without `--stream-interval` is refused** instead of
+  having no effect.
 - **`status` is short and readable by default; scripts need `--json`.** A
   THORChain/Maya swap or a CoW order used to come back as the protocol's
   whole JSON status body; `status` now says what went in, which stage the
@@ -340,7 +351,7 @@ automatically from git tags (PEP 440 / SemVer).
   `--backend auto` (the default), `swap` and `quote` dropped each backend's
   answer, so a swap Maya refused only for exceeding the slippage tolerance
   looked impossible. The abort now lists every backend's reason, with the
-  same advice (`--stream-interval`, `--tolerance-bps`) a single backend
+  same advice (send more or less, raise `--tolerance-bps`) a single backend
   gives. Where THORChain or Maya has no pool for one of the assets, the
   abort says so instead of showing the node's own error, which could be
   about a bad destination address. With an explicit `--backend thorchain`
@@ -351,10 +362,15 @@ automatically from git tags (PEP 440 / SemVer).
   all". `status` now finds the transaction on THORChain or Maya itself and
   says it failed, in which block, why, and that the fee was charged.
 
+- **Large THORChain swaps are no longer refused over slippage they would not
+  have.** THORChain compares the tolerance to what one single swap would give,
+  although it streams a large one: 300 LTC→ETH was refused at 3% while it
+  really cost 0.3%.
+
 - **A swap refused for its slippage no longer advises sending more.** The
   tolerance refusal always said "Send a larger amount", which only helps when
   a small swap is eaten by the fixed outbound fee. It now says which advice
-  fits a small swap and which a large one (`--stream-interval`).
+  fits a small swap and which a large one.
 
 - **A service that says it is down is no longer reported as "rate-limited".**
   When a server answers that it is unavailable and says why (such as

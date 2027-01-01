@@ -50,6 +50,8 @@ from swapsack.verify import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from swapsack.streaming import Streaming
+
 DEFAULT_CHAINFLIP_API = "https://chainflip-swap.chainflip.io/v2"
 
 # THORChain-style asset string -> (Chainflip chain, Chainflip asset, decimals).
@@ -572,23 +574,20 @@ class ChainflipBackend:
         destination: str | None = None,  # noqa: ARG002 (price needs no address)
         *,
         tolerance_bps: int | None = None,  # noqa: ARG002 (no quote-side limit)
-        streaming_interval: int | None = None,
-        streaming_quantity: int | None = None,  # noqa: ARG002 (with the interval)
+        streaming: Streaming | None = None,  # noqa: ARG002 (not split here)
         reasons: list[str] | None = None,
     ) -> ChainflipQuote | None:
         """One quote, or None when this backend can't serve the swap.
 
         No ``destination`` is needed — unlike CoW, the Chainflip quote is purely
-        a price, so ``quote`` works before a ``--dest`` is known. Streaming is a
-        thornode concept (Chainflip's analogue is DCA, not wired up here), so a
-        streaming request rules this backend out rather than quoting a route the
-        swap would not take. ``tolerance_bps`` shapes the vault swap's on-chain
-        ``min_output_amount`` floor at execution time, not the quote.
+        a price, so ``quote`` works before a ``--dest`` is known. ``streaming``
+        is ignored: Chainflip's analogue (DCA) is not wired up, as it saved
+        nothing at 0.5 BTC and 12 bps at 5 BTC (2027-01-01). ``tolerance_bps``
+        shapes the vault swap's on-chain ``min_output_amount`` floor at
+        execution time, not the quote.
         """
         why = None
-        if streaming_interval is not None:
-            why = "does not do streaming swaps"
-        elif not self.serves(from_asset, to_asset):
+        if not self.serves(from_asset, to_asset):
             why = "does not trade this pair"
         else:
             src = CHAINFLIP_ASSETS[from_asset]

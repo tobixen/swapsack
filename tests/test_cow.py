@@ -27,6 +27,7 @@ from swapsack.cow import (
     parse_cow_quote,
     sign_order,
 )
+from swapsack.streaming import Streaming
 from swapsack.thorchain import Quote, SwapFees
 from swapsack.verify import CowOrderPlan, verify_cow_order
 
@@ -306,15 +307,14 @@ def test_try_quote_converts_1e8_to_native_and_normalizes():
     assert receiver == RECEIVER
 
 
-def test_try_quote_refuses_streaming_unserved_and_missing_destination():
+def test_try_quote_ignores_streaming_and_refuses_what_it_cannot_serve():
     backend = CowBackend(FakeCowClient())
     ok = backend.try_quote(USDT_ASSET, USDC_ASSET, 10_000_000_000, RECEIVER)
     assert ok is not None
-    assert (
-        backend.try_quote(
-            USDT_ASSET, USDC_ASSET, 10_000_000_000, RECEIVER, streaming_interval=1
-        )
-        is None
+    # --stream-interval used to rule this backend out, even as the cheapest.
+    streaming = Streaming(interval=1)
+    assert backend.try_quote(
+        USDT_ASSET, USDC_ASSET, 10_000_000_000, RECEIVER, streaming=streaming
     )
     assert backend.try_quote("BTC.BTC", "ETH.ETH", 10_000_000_000, RECEIVER) is None
     assert backend.try_quote(USDT_ASSET, USDC_ASSET, 10_000_000_000, None) is None
@@ -538,14 +538,7 @@ def test_try_quote_says_why_it_declined():
     # Listed in the "no swap backend can serve" abort: a reason, not "no quote".
     backend = CowBackend(FakeCowClient())
     reasons = []
-    backend.try_quote(
-        USDT_ASSET,
-        USDC_ASSET,
-        10_000_000_000,
-        RECEIVER,
-        streaming_interval=1,
-        reasons=reasons,
-    )
+    backend.try_quote("BTC.BTC", "ETH.ETH", 10_000_000_000, RECEIVER, reasons=reasons)
     backend.try_quote(USDT_ASSET, USDC_ASSET, 10_000_000_000, None, reasons=reasons)
-    assert "streaming" in reasons[0]
+    assert "does not trade this pair" in reasons[0]
     assert "--dest" in reasons[1]

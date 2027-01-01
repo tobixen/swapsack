@@ -44,6 +44,8 @@ ZERO_APP_DATA = COW_ZERO_APP_DATA
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from swapsack.streaming import Streaming
+
 DEFAULT_COW_API = "https://api.cow.fi/mainnet/api/v1"
 # GPv2Settlement — the EIP-712 verifying contract every CoW order is signed for.
 SETTLEMENT_CONTRACT = "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
@@ -426,23 +428,19 @@ class CowBackend:
         destination: str | None,
         *,
         tolerance_bps: int | None = None,
-        streaming_interval: int | None = None,
-        streaming_quantity: int | None = None,
+        streaming: Streaming | None = None,  # noqa: ARG002 (solvers route it)
         reasons: list[str] | None = None,
     ) -> CowQuote | None:
         """Quote for the shared ``gather_quotes`` surface; None = can't serve.
 
         ``amount`` arrives in the wallet-wide 1e8 units and is scaled to the
         sell token's native decimals. ``tolerance_bps`` only shapes the *order*
-        floor later, and streaming is a thornode concept — a streaming request
-        simply rules this backend out rather than silently ignoring the flag.
+        floor later, and ``streaming`` is ignored: an order is filled at once.
         ``destination`` doubles as the quote's ``from`` (the API wants one for
         fee estimation; balances are only checked at order submission).
         """
         why = (
-            "does not do streaming swaps"
-            if streaming_interval is not None
-            else "needs a --dest to quote"
+            "needs a --dest to quote"
             if destination is None
             else None
             if self.serves(from_asset, to_asset)

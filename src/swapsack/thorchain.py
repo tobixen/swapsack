@@ -12,6 +12,7 @@ HTTP plumbing comes from :class:`swapsack.net.HttpClient`.
 from __future__ import annotations
 
 import dataclasses
+import re
 from typing import TYPE_CHECKING, Any
 
 from swapsack.addresses import is_cashaddr_beyond_hash160, strip_cashaddr_prefix
@@ -111,18 +112,22 @@ def asset_unit(asset: str) -> int:
     return _ASSET_UNITS.get(asset, THORCHAIN_UNIT)
 
 
-def effective_tolerance_bps(
-    tolerance_bps: int | None, streaming_interval: int | None
-) -> int | None:
-    """The tolerance to send with a quote request: streaming forces ``None``.
+# The two wordings of one refusal: the swap's emit, after fees, fell below the
+# limit the quote derived from ``tolerance_bps``. THORChain phrases it at the
+# swap; Maya at its tx-out manager, whose string its own source marks as not to
+# be changed. Both carry the emitted amount and the limit, in that order.
+_TOLERANCE_REJECTIONS = (
+    re.compile(r"emit asset (\d+) less than price limit (\d+)"),
+    re.compile(r"outbound amount does not meet requirements \((\d+)/(\d+)\)"),
+)
 
-    A tolerance limit and streaming don't mix on THORChain/Maya — a tight price
-    limit defeats streaming's own slip management, and the node then reports the
-    base (non-streamed) emit and refuses. The single rule both backend selection
-    (``gather_quotes``) and the swap (``prepare_swap``) apply, so they cannot
-    drift and quote at different limits.
-    """
-    return None if streaming_interval is not None else tolerance_bps
+
+def tolerance_rejection(message: str) -> tuple[int, int] | None:
+    """The (emit, limit) of a refusal for falling below the price limit."""
+    for pattern in _TOLERANCE_REJECTIONS:
+        if (found := pattern.search(message)) is not None:
+            return int(found[1]), int(found[2])
+    return None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -186,6 +191,32 @@ class Quote:
     streaming_swap_blocks: int
     total_swap_seconds: int
     raw: Mapping[str, Any]
+
+    @property
+    def sub_swaps(self) -> int:
+        """How many sub-swaps the memo asks for; 1 is an ordinary swap.
+
+        Read from the memo's ``LIM/INTERVAL/QUANTITY`` field, because
+        ``max_streaming_quantity`` is what the network would allow, not what
+        was asked for. A quantity of 0 lets the network use that maximum.
+        """
+        parts = self._limit_field()
+        if len(parts) < 3:
+            return 1
+        return max(1, int(parts[2] or 0) or self.max_streaming_quantity)
+
+    @property
+    def price_limit(self) -> int:
+        """The least output the memo accepts, in the output asset's base units.
+
+        0 when it accepts any price.
+        """
+        limit = self._limit_field()[0]
+        return int(limit) if limit.isdecimal() else 0
+
+    def _limit_field(self) -> list[str]:
+        fields = (self.memo or "").split(":")
+        return (fields[3] if len(fields) > 3 else "").split("/")
 
 
 def _int(value: str | int) -> int:
@@ -571,8 +602,14 @@ class ThorchainClient(FailoverHttpClient):
         streaming_interval: int | None = None,
         streaming_quantity: int | None = None,
         tolerance_bps: int | None = DEFAULT_TOLERANCE_BPS,
+        liquidity_tolerance_bps: int | None = None,
     ) -> Quote:
-        """Fetch a swap quote. ``amount`` is in 1e8 base units of ``from_asset``."""
+        """Fetch a swap quote. ``amount`` is in 1e8 base units of ``from_asset``.
+
+        Both tolerances put a price limit in the memo, and the node takes only
+        one of them: ``tolerance_bps`` counts from the market price before any
+        cost, ``liquidity_tolerance_bps`` from the quoted output.
+        """
         # THORChain's BCH decoder (gcash/bchutil) knows 20-byte hashes only. The
         # node says so as "THORName doesn't exist", which explains nothing.
         if (
@@ -601,6 +638,8 @@ class ThorchainClient(FailoverHttpClient):
             params["streaming_quantity"] = streaming_quantity
         if tolerance_bps is not None:
             params["tolerance_bps"] = tolerance_bps
+        if liquidity_tolerance_bps is not None:
+            params["liquidity_tolerance_bps"] = liquidity_tolerance_bps
         resp = self._get_with_fallback(
             f"{self.path_prefix}/quote/swap",
             params=params,

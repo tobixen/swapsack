@@ -1,5 +1,6 @@
 """Tests for CLI argument parsing (handlers do I/O and are tested manually)."""
 
+import functools
 import json
 import time
 from decimal import Decimal
@@ -87,9 +88,8 @@ def test_streaming_interval_rejects_negative():
 
 
 def test_streaming_interval_rejects_zero():
-    # 0 is NOT "off": downstream checks are `is not None`, so interval 0 would
-    # drop the price tolerance (LIM=0) while the node returns a plain
-    # non-streaming quote — a swap with no slippage protection at all.
+    # 0 is NOT "off" (--no-stream is): on THORChain it means several sub-swaps
+    # per block, and on Maya it does not stream at all.
     with pytest.raises(SystemExit):
         build_parser().parse_args(["swap", "--amount", "0.1", "--stream-interval", "0"])
 
@@ -102,16 +102,66 @@ def test_streaming_quantity_zero_still_allowed():
     assert args.stream_quantity == 0
 
 
-def test_streaming_kwargs_helper_reads_args():
+def test_streaming_kwargs_helper_reads_args(monkeypatch):
     from swapsack.cli import _streaming_kwargs
 
-    args = build_parser().parse_args(
-        ["quote", "--amount", "0.1", "--stream-interval", "3"]
+    def streaming(*argv):
+        args = build_parser().parse_args(["quote", "--amount", "0.1", *argv])
+        return _streaming_kwargs(args)["streaming"]
+
+    # Cached like the real one: a fixture clears that cache at teardown.
+    price = functools.cache({"ETH": 2000.0}.__getitem__)
+    monkeypatch.setattr(cli, "_eur_price", price)
+    default = streaming("--to", "ETH")
+    assert default.enabled and default.interval is None
+    assert default.eur_price() == 2000.0
+    assert streaming("--stream-interval", "3").interval == 3
+    assert streaming("--no-stream").enabled is False
+    # Opting out of the price check also opts out of this lookup.
+    assert streaming("--no-price-check").eur_price is None
+
+
+@pytest.mark.parametrize("other", [[], ["--no-stream"]])
+def test_stream_quantity_needs_stream_interval(other, capsys):
+    # It used to be ignored without a word.
+    with pytest.raises(SystemExit):
+        cli.main(["quote", "--amount", "0.1", "--stream-quantity", "5", *other])
+    assert "--stream-interval" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("memo", "floor"),
+    [("=:z:dest:1404782741/1/0", "floor:   14.04782741 ZEC"), ("=:z:dest", None)],
+)
+def test_swap_costs_name_the_least_output_accepted(memo, floor, capsys):
+    from swapsack.thorchain import Quote, SwapFees
+
+    quote = Quote(
+        inbound_address="vault",
+        expected_amount_out=1_448_229_630,
+        memo=memo,
+        fees=SwapFees("ZEC.ZEC", 0, 0, 0, 0, 0, 0),
+        recommended_min_amount_in=0,
+        expiry=10**12,
+        dust_threshold=0,
+        recommended_gas_rate=1,
+        gas_rate_units="x",
+        router=None,
+        max_streaming_quantity=9,
+        streaming_swap_blocks=8,
+        total_swap_seconds=720,
+        raw={},
     )
-    assert _streaming_kwargs(args) == {
-        "streaming_interval": 3,
-        "streaming_quantity": None,
-    }
+    cli._print_swap_costs(quote, "BTC", "ZEC", 30_000_000, price_check=False)
+    out = capsys.readouterr().out
+    assert floor in out if floor else "floor:" not in out
+
+
+def test_no_stream_contradicts_stream_interval():
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            ["swap", "--amount", "0.1", "--no-stream", "--stream-interval", "1"]
+        )
 
 
 def test_market_comparison_skips_unmapped_asset_without_network():
@@ -900,21 +950,21 @@ def test_auto_says_why_every_backend_refused(monkeypatch):
     text = str(exc.value)
     assert "thorchain" in text and "pool does not exist" in text
     # The tolerance refusal gets the same advice as with an explicit backend.
-    assert "maya" in text and "--stream-interval" in text
+    assert "maya" in text and "--no-stream" in text
     assert "--tolerance-bps" in text
 
 
 def test_auto_does_not_say_a_backend_rejected_what_it_never_quoted(monkeypatch):
-    # A refusal swapsack makes itself (no streaming, below the minimum) is not
+    # A refusal swapsack makes itself (no --dest, below the minimum) is not
     # the venue rejecting a quote.
     backends = [
-        _RefusingBackend("cow", "does not do streaming swaps"),
+        _RefusingBackend("cow", "needs a --dest to quote"),
         _RefusingBackend("thorchain", "pool does not exist: invalid request"),
     ]
     with pytest.raises(cli.SwapAborted) as exc:
         _select(monkeypatch, backends)
     text = str(exc.value)
-    assert "cow: does not do streaming swaps" in text
+    assert "cow: needs a --dest to quote" in text
     assert "rejected" not in text
 
 

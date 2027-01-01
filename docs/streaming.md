@@ -1,97 +1,91 @@
 # Streaming swaps — notes
 
-Status: **implemented** for `quote` and `swap` (`--stream-interval` /
-`--stream-quantity`). This note records how it works and, in particular, the
-non-obvious interaction with `--tolerance-bps` that cost some debugging — so it
-isn't re-discovered the hard way.
+How swapsack decides to stream a swap, and how the price limit of a streamed
+swap works. The code is in `src/swapsack/streaming.py`.
 
 ## What it is
 
 A streaming swap splits one trade into several **sub-swaps** spread over blocks.
-Each sub-swap hits the pool with a smaller amount, so the price impact (slip) of
-each is small; the pool also partially re-fills between them. The net effect is
-a much better rate on large or thinly-pooled swaps, at the cost of a longer
-settlement (the trade is only complete after all sub-swaps land).
+Each one hits the pool with a smaller amount, so its price impact (slip) is
+small, and the pool partially re-fills in between. The result is a much better
+rate on swaps that are large for the pool, at the cost of a longer settlement.
 
-THORChain/Maya express it in the swap **memo's limit field**:
+THORChain and Maya express it in the **memo's limit field**:
 
 ```
-=:ASSET:DEST:LIM              # ordinary swap
+=:ASSET:DEST:LIM                     # one single swap
 =:ASSET:DEST:LIM/INTERVAL/QUANTITY   # streaming swap
 ```
 
-- `INTERVAL` — blocks between sub-swaps (`--stream-interval`, ≥ 1).
-- `QUANTITY` — number of sub-swaps (`--stream-quantity`; `0`/omitted = let the
-  network pick the count that minimises slip).
-- `LIM` — the price limit. For a streaming swap this is set to **0** (no limit):
-  streaming manages slippage itself, so a fixed limit is neither needed nor
-  wanted (see the gotcha below).
+- `LIM` — the least output to accept; 0 accepts any price.
+- `INTERVAL` — blocks between sub-swaps. 0 means several per block on
+  THORChain, and no streaming on Maya.
+- `QUANTITY` — number of sub-swaps; 0 lets the network pick.
 
-## Wiring in this wallet
+## When a swap is streamed
 
-The two params are threaded from the CLI (`_streaming_kwargs`) through
-`backends.gather_quotes` (so `--backend auto` selects on the same streamed
-price) and `swap.prepare_swap` into `ThorchainClient.quote_swap`, which forwards
-them to the quote API. The API returns a memo already carrying the
-`…/INTERVAL/QUANTITY` suffix, and the wallet broadcasts the quote's memo
-verbatim — so nothing extra is needed to *trigger* streaming on-chain.
+| option | what happens |
+|---|---|
+| (none) | streamed if that saves more than 10 bps **and** more than €0.20 |
+| `--no-stream` | one single swap |
+| `--stream-interval N` | always streamed, `N` blocks between sub-swaps |
 
-**Verify gate:** no change was required. The gate binds the tx memo to the
-quote's memo exactly and additionally checks our destination is a substring of
-it. A streaming suffix comes *after* the destination, so the destination is
-still bound and the extra `/INTERVAL/QUANTITY` fields don't trip anything. This
-is pinned by tests in `tests/test_verify.py`
-(`test_streaming_memo_is_accepted_and_still_binds_destination`, plus rejection
-tests for a memo that pays someone else or drops the suffix).
+The two networks differ:
 
-**Display:** when the network actually streams (`streaming_swap_blocks > 0`),
-`quote`/`swap` print a `stream:` line with the sub-swap count and estimated
-settlement time, so the time-exposure tradeoff is visible next to the cost
-breakdown.
+- **THORChain streams by itself.** A plain quote already comes back with a
+  `/0/QUANTITY` memo when the swap is large enough, so there is nothing to
+  compare. `--no-stream` asks for a quantity of 1.
+- **Maya streams only when asked.** swapsack quotes both ways and compares. The
+  second request is skipped when the slip fee is at most 5 bps, as a swap loses
+  about as much to the price it moves as to the slip fee.
 
-## The gotcha: streaming vs. `--tolerance-bps`
+Without a EUR price, or with `--no-price-check`, only the 10 bps count.
 
-**A tolerance limit and streaming do not mix.** If you send an explicit
-`tolerance_bps`, the node derives a tight price limit and evaluates the swap
-against it *before* streaming's slip reduction is credited — so it reports the
-**base (non-streamed) emit** and refuses with
-`emit asset X less than price limit Y`, even though the streamed result would
-easily clear.
+CoW and Chainflip do not stream and are quoted as usual, `--stream-interval` or
+not. Live quotes, 2027-01-01:
 
-Observed live (0.05 BTC → DASH on Maya):
+| swap | single | streamed | gain |
+|---|--:|--:|--:|
+| Maya, 0.05 BTC → ZEC | 2.408369 | 2.408369 | 0 |
+| Maya, 0.3 BTC → ZEC | 14.005839 | 14.482296 | 340 bps |
+| Maya, 10 ZEC → BTC | 0.200965 | 0.205364 | 219 bps |
+| THORChain, 300 LTC → ETH | 6.949776 | 7.385311 | 627 bps (by itself) |
 
-| request | emit | slip | result |
-|---|--:|--:|---|
-| plain, `tol=300` | 8.305 DASH-units | 395 bps | refused |
-| `stream-interval 1`, `tol=300` | 8.305 (base) | — | **refused** |
-| `stream-interval 1`, `tol=None` | 8.965 | 30 bps | **cleared** |
+## The price limit
 
-So streaming must send `tolerance_bps=None` (LIM=0) and let streaming manage
-slip. The subtle trap: **merely omitting** `tolerance_bps` from the call is not
-enough — `ThorchainClient.quote_swap` defaults it to `DEFAULT_TOLERANCE_BPS`
-(300), which re-introduces the tight limit. It has to be passed as `None`
-*explicitly*. Both `gather_quotes` and `prepare_swap` do this whenever
-`streaming_interval` is set, and it is covered by
-`test_streaming_drops_tolerance_bps` (backends) and
-`test_prepare_streaming_drops_tolerance_limit` (swap).
+The quote API takes one of two tolerances:
 
-Consequently the CLI treats `--stream-interval` as overriding `--tolerance-bps`
-(documented in both flags' `--help`).
+- `tolerance_bps` counts from the market price before any cost. The node checks
+  it against what a **single** swap would emit, even when the swap is to be
+  streamed, and refuses large swaps that would stream well within it.
+- `liquidity_tolerance_bps` counts from the quoted, streamed output. It is never
+  refused, whatever the price.
 
-## Tradeoffs / caveats
+So swapsack uses both. The plain request goes out with `tolerance_bps`, and the
+limit is read from its memo, or from the refusal. The streamed request uses
+`liquidity_tolerance_bps`, and its output is then compared to that limit here.
+With `--tolerance-bps 300` a streamed swap must be *quoted* within 3% of the
+market, and may end up at most another 3% below the quote. `swap` prints the
+resulting limit on a `floor:` line.
 
-- **Time exposure.** The swap settles over `streaming_swap_blocks` (≈ the printed
-  duration); funds are in-flight and exposed to price movement the whole time.
-  Streaming trades *slip* for *duration + volatility risk*.
-- **Not always beneficial.** For small/low-slip swaps the network returns
-  `max_streaming_quantity: 1` / `streaming_swap_blocks: 0` — i.e. it declines to
-  stream, and the wallet shows no `stream:` line. Streaming only helps when slip
-  is the dominant cost.
-- **Broadcast unproven on mainnet** — like every spending path here, the quote/
-  memo/gate path is verified end-to-end but no funds have been streamed for real.
+`quote` sends no limit, so that a price always comes back.
 
-## See also
+## Tradeoffs
 
-- `README.md` — "Other features" (streaming bullet) and usage example.
-- `CHANGELOG.md` — Unreleased → streaming swaps.
-- `src/swapsack/backends.py`, `swap.py` — the tolerance-drop logic.
+- **Time.** Funds are in flight for the printed duration, and exposed to price
+  movement.
+- **Partial refunds.** Sub-swaps that miss the limit are refunded on the source
+  chain, less its network fee, while the rest pays out.
+- **Not tried for real** — quotes, memos and the verify gate are tested, but
+  swapsack has not been seen to complete a streamed swap on mainnet.
+
+The verify gate needs nothing special: it requires the exact memo of the quote,
+and the streaming suffix comes after the destination.
+
+## Ideas that were not worth it (2027-01-01)
+
+- **Splitting into several transactions** where a venue does not stream. Each
+  transaction pays its own network fees, and the price can move in between.
+- **Chainflip's DCA**, its counterpart to streaming. BTC → ETH gained nothing at
+  0.5 BTC and 12 bps at 5 BTC; BTC → USDC lost 1–2 bps at both sizes. The verify
+  gate refuses more than one chunk.

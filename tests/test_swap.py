@@ -291,7 +291,7 @@ def test_tolerance_advice_does_not_tell_a_large_swap_to_send_more():
     )
     assert "Send a larger amount" not in msg
     assert "small" in msg and "large" in msg
-    assert "--stream-interval" in msg and "--tolerance-bps" in msg
+    assert "--no-stream" in msg and "--tolerance-bps" in msg
 
 
 def test_prepare_translates_generic_thorchain_error_into_abort():
@@ -419,30 +419,9 @@ def test_prepare_surfaces_adapter_problems():
     assert not p.safe
 
 
-def test_prepare_threads_streaming_params_into_quote():
-    captured = {}
+def test_prepare_threads_streaming_into_quote():
+    from swapsack.streaming import Streaming
 
-    class CapturingThor(FakeThor):
-        def quote_swap(self, *args, **kwargs):
-            captured.update(kwargs)
-            return self._quote
-
-    prepare_swap(
-        thorchain=CapturingThor(),
-        adapter=FakeAdapter(),
-        request=make_request(),
-        now=0,
-        streaming_interval=2,
-        streaming_quantity=0,
-        mnemonic="m",
-    )
-    assert captured.get("streaming_interval") == 2
-    assert captured.get("streaming_quantity") == 0
-
-
-def test_prepare_streaming_drops_tolerance_limit():
-    # Streaming manages slippage itself, so prepare_swap must send tolerance_bps
-    # as None (LIM=0) rather than a tight limit that would defeat streaming.
     captured = {}
 
     class CapturingThor(FakeThor):
@@ -456,31 +435,13 @@ def test_prepare_streaming_drops_tolerance_limit():
         request=make_request(),
         now=0,
         tolerance_bps=300,
-        streaming_interval=1,
+        streaming=Streaming(interval=2, quantity=0),
         mnemonic="m",
     )
-    assert captured.get("streaming_interval") == 1
-    assert captured.get("tolerance_bps") is None
-
-
-def test_prepare_defaults_streaming_to_none():
-    captured = {}
-
-    class CapturingThor(FakeThor):
-        def quote_swap(self, *args, **kwargs):
-            captured.update(kwargs)
-            return self._quote
-
-    prepare_swap(
-        thorchain=CapturingThor(),
-        adapter=FakeAdapter(),
-        request=make_request(),
-        now=0,
-        mnemonic="m",
-    )
-    # Passed through as None (the client turns None into "omit the param").
-    assert captured.get("streaming_interval") is None
-    assert captured.get("streaming_quantity") is None
+    assert captured["streaming_interval"] == 2
+    assert captured["streaming_quantity"] == 0
+    # The executed swap carries a price limit, streamed or not.
+    assert captured["liquidity_tolerance_bps"] == 300
 
 
 def test_execute_dry_run_does_not_sign_or_broadcast():

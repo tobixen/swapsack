@@ -73,7 +73,7 @@ Other features:
 * `swap --tolerance-bps N` — raise the slippage/fee tolerance (default 300 = 3%). Small or thinly-traded swaps whose fees exceed the default are *refused* by THORChain; the wallet aborts with a clear message instead of a traceback, and you can opt into a wider tolerance here.
 * **cost breakdown** — `quote` and `swap` itemise what you lose: the slip/swap (liquidity) fee, the flat outbound fee, and the quoted total (with `bps`), plus the inbound (source-chain) tx fee shown separately. On THORChain the *liquidity fee is the slippage* — the two are one number, not two.
 * **`Market:` block** — by default `quote`/`swap` also compare the quoted output against a public spot price (CoinGecko), surfacing the *total* realised cost including the pool-vs-market spread arbitrageurs capture (which the protocol's own fee fields don't include). Three lines: a source header, the per-asset comparison (`~X DEST at spot → ~N bps total vs market`), and the estimated absolute loss in **EUR**. Best-effort: silently dropped if the feed is unreachable or the asset isn't mapped (the EUR line is dropped if the feed has no EUR price). Disable with `--no-price-check`, which is accepted by every command that prices anything (`quote`, `swap`, `send`, `add-liquidity`, `withdraw-liquidity`, `status`, `balance`) and suppresses the request itself, not merely its output — the lookup would otherwise tell a third party that you are about to spend that asset.
-* **Streaming swaps** — `swap`/`quote --stream-interval N [--stream-quantity M]` spreads the trade over blocks (sub-swaps) so each hits the pool smaller, sharply cutting slippage on large or thinly-pooled swaps (e.g. a 0.05 BTC→DASH that's refused at the default tolerance clears at ~20 bps when streamed). `N` = blocks between sub-swaps; `M` = number of sub-swaps (omit to let the network pick). Streaming manages slippage itself, so it overrides `--tolerance-bps` (the memo's limit is set to 0). The tradeoff: the swap settles over more blocks (`quote` prints the estimated duration), during which your funds are in-flight and exposed to price movement. See [docs/streaming.md](docs/streaming.md) for the mechanics and the streaming-vs-tolerance interaction.
+* **Streaming swaps** — a large swap is spread over blocks (sub-swaps), so that each hits the pool smaller and slips less. THORChain does this by itself, and on Maya it is the default whenever it saves more than 10 bps *and* more than €0.20 (only the 10 bps count with `--no-price-check`, or when there is no price); 0.3 BTC→ZEC on Maya gained 340 bps from it. The tradeoff is time: `quote` prints the estimated duration, during which your funds are in flight. A streamed swap has a price limit too, from `--tolerance-bps`; sub-swaps that miss it are refunded, and `swap` prints the limit as `floor:`. `--no-stream` forces one single swap, `--stream-interval N [--stream-quantity M]` forces streaming with `N` blocks between sub-swaps. CoW and Chainflip do not stream, and compete on their ordinary price. See [docs/streaming.md](docs/streaming.md).
 * Transaction listings are not supported yet.
 
 **The balance sheet.** `balance` prints one aligned table once every chain has
@@ -336,7 +336,7 @@ swapsack balance --lp-yield                  # …plus fee yield and P/L per LP 
 swapsack quote --from ETH --to USDT-TRON --amount 0.02
 swapsack swap  --from ETH --to BTC --amount max          # DRY RUN (sweep)
 swapsack swap  --from BTC --to USDT-TRON --amount 0.001 --confirm
-swapsack swap  --from BTC --to DASH --dest X... --stream-interval 1  # streamed, low slip
+swapsack swap  --from BTC --to DASH --dest X... --no-stream  # one single swap, even if streaming is cheaper
 swapsack swap  --from USDT-ETH --to USDC-ETH --amount 100 --backend cow  # DRY RUN (CoW order)
 swapsack send  bc1q...recipient --amount 0.001                 # DRY RUN
 swapsack send  bc1q...recipient --amount max --confirm         # sweep + send
@@ -761,7 +761,7 @@ where they're relevant; this is the full index:
 - [docs/backends.md](docs/backends.md) — swap backends (THORChain, Maya, CoW, and Chainflip)
 - [docs/chainflip-effort.md](docs/chainflip-effort.md) · [docs/chainflip-evm.md](docs/chainflip-evm.md) — Chainflip vault swaps: the Bitcoin shape, and the EVM contract call
 - [docs/chainflip.md](docs/chainflip.md) — superseded Chainflip notes (deposit channels, broker decision), kept for the reasoning
-- [docs/streaming.md](docs/streaming.md) — streaming swaps and the streaming-vs-tolerance interaction
+- [docs/streaming.md](docs/streaming.md) — when a swap is streamed, and how its price limit works
 - [docs/liquidity-symmetric.md](docs/liquidity-symmetric.md) — two-sided (symmetric) liquidity mechanics + the two-leg safety protocol
 - [docs/dash.md](docs/dash.md) · [docs/zcash.md](docs/zcash.md) — the legacy-UTXO chains (their bespoke signing/fee specifics)
 - [docs/cacao.md](docs/cacao.md) — Maya CACAO and the shared Cosmos-SDK adapter (also covers RUNE)
